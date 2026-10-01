@@ -7,6 +7,8 @@ export {
 	getValueFromLatLong,
 	getCellFromLatLong,
 	clearBlockCache,
+	getDataState,
+	getStateValues,
 	clearBackends,
 	getRanges,
 	getProtocolInstance
