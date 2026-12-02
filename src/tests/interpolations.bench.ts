@@ -1,6 +1,6 @@
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
-import { afterAll, bench, describe } from 'vitest';
+import { afterAll, test } from 'vitest';
 
 import type { BenchRenderJob, BenchResponse } from './bench-worker';
 
@@ -149,23 +149,26 @@ const renderViewport = (
 	);
 };
 
-describe(`raster viewport (20 tiles @ z5, ${workerCount} threads) — global 0.25° grid`, () => {
-	for (const method of methods)
-		bench(method, async () => {
-			await renderViewport('raster', method);
-		});
+test(`raster viewport (20 tiles @ z5, ${workerCount} threads) — global 0.25° grid`, async ({
+	bench
+}) => {
+	await bench.compare(
+		...methods.map((method) => bench(method, () => renderViewport('raster', method)))
+	);
 });
 
-describe(`contours viewport (20 tiles @ z5, ${workerCount} threads) — global 0.25° grid`, () => {
-	for (const method of methods)
-		bench(method, async () => {
-			await renderViewport('contours', method);
-		});
+test(`contours viewport (20 tiles @ z5, ${workerCount} threads) — global 0.25° grid`, async ({
+	bench
+}) => {
+	await bench.compare(
+		...methods.map((method) => bench(method, () => renderViewport('contours', method)))
+	);
 });
 
-describe(`wind arrows viewport (20 tiles @ z5, ${workerCount} threads) — global 0.25° grid`, () => {
-	for (const method of methods)
-		bench(method, async () => {
-			await renderViewport('arrows', method);
-		});
+test(`wind arrows viewport (20 tiles @ z5, ${workerCount} threads) — global 0.25° grid`, async ({
+	bench
+}) => {
+	await bench.compare(
+		...methods.map((method) => bench(method, () => renderViewport('arrows', method)))
+	);
 });
