@@ -7,7 +7,7 @@
 		<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 		<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 		<!-- Basemap only: MapLibre + the maplibre-gl-leaflet plugin render a vector style sheet as the Leaflet base layer (see the end of the module script). The weather layers need neither. -->
-		<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.10.0/dist/maplibre-gl.css" />
+		<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.20.0/dist/maplibre-gl.css" />
 		<style>
 			html,
 			body,
@@ -80,7 +80,7 @@
 			// layers above are plain Leaflet GridLayers, the protocol and its adapter fully support
 			// native Leaflet and do not depend on MapLibre.
 			// MapLibre 6 ships as ES module while the plugin expects it as the global `maplibregl`.
-			window.maplibregl = await import('https://unpkg.com/maplibre-gl@6.10.0/dist/maplibre-gl.mjs');
+			window.maplibregl = await import('https://unpkg.com/maplibre-gl@6.20.0/dist/maplibre-gl.mjs');
 			await import('https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js');
 
 			// The basemap is added after the weather layers, so it gets its own pane below the
