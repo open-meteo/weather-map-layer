@@ -349,6 +349,8 @@ const unsubscribe = OMWeatherMapLayer.onGridLoadProgress(({ url, phase, loaded, 
 });
 ```
 
+The file is kept in the browser's Cache Storage (cache `grid-geometry`), so later page loads read it from there instead of downloading it again. A stored file is checked against the server in the background and dropped once the server has a different one.
+
 On a cross-origin isolated page every worker shares one copy of the grid and its mesh; elsewhere each worker receives its own.
 
 ## Seamless Composite Domains

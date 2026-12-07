@@ -531,4 +531,51 @@ describe('GridFactory', () => {
 		unsubscribe();
 		vi.unstubAllGlobals();
 	});
+
+	test('preload keeps the file in Cache Storage for the next page load', async () => {
+		const stored = new Map<string, { body: ArrayBuffer; headers: Headers }>();
+		const cache = {
+			match: async (url: string) => {
+				const entry = stored.get(url);
+				return entry && new Response(entry.body.slice(0), { headers: entry.headers });
+			},
+			put: async (url: string, response: Response) => {
+				stored.set(url, { body: await response.arrayBuffer(), headers: response.headers });
+			},
+			delete: async (url: string) => stored.delete(url)
+		};
+		vi.stubGlobal('caches', { open: async () => cache });
+		let lastModified = 'Tue, 06 Oct 2026 09:37:15 GMT';
+		const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+			const headers = { 'Last-Modified': lastModified };
+			return new Response(init?.method === 'HEAD' ? null : globalFile.slice(0), { headers });
+		});
+		vi.stubGlobal('fetch', fetch);
+		const data = { ...globalData, geometry: 'test://stored' };
+		const methods = () => fetch.mock.calls.map(([, init]) => init?.method ?? 'GET');
+		// A new page starts without the geometries the previous one loaded
+		const loadOnNewPage = async () => {
+			vi.resetModules();
+			const { GridFactory: factory } = await import('../grids/factory');
+			await factory.preload(data);
+			return new Uint8Array(factory.sharedGeometry(data)[0].geometry.buffer);
+		};
+
+		expect(await loadOnNewPage()).toEqual(new Uint8Array(globalFile));
+		await vi.waitFor(() => expect(stored.has(data.geometry)).toBe(true));
+		expect(methods()).toEqual(['GET']);
+
+		// The stored file is read without a download, and checked against the server
+		expect(await loadOnNewPage()).toEqual(new Uint8Array(globalFile));
+		await vi.waitFor(() => expect(methods()).toEqual(['GET', 'HEAD']));
+		expect(stored.has(data.geometry)).toBe(true);
+
+		// A file the server has replaced is dropped, and fetched by the page load after
+		lastModified = 'Wed, 07 Oct 2026 09:37:15 GMT';
+		await loadOnNewPage();
+		await vi.waitFor(() => expect(stored.has(data.geometry)).toBe(false));
+		await loadOnNewPage();
+		expect(methods()).toEqual(['GET', 'HEAD', 'HEAD', 'GET']);
+		vi.unstubAllGlobals();
+	});
 });

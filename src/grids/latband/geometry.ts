@@ -66,6 +66,48 @@ export const registerGeometry = (url: string, geometry: GridGeometry): void => {
 	geometries.set(url, geometry);
 };
 
+// The file changes only with the model's grid and can be too large for the
+// HTTP cache, so it is kept in Cache Storage where the page has one (secure
+// browser contexts): a later page load reads it from there, not the network.
+const GEOMETRY_CACHE = 'grid-geometry';
+
+const openCache = async (): Promise<Cache | undefined> => {
+	try {
+		return await globalThis.caches?.open(GEOMETRY_CACHE);
+	} catch {
+		return undefined; // storage is blocked, e.g. in a private window
+	}
+};
+
+/** Drops a stored file the server has replaced, so the next page load fetches the new one. */
+const revalidate = async (cache: Cache, url: string, cached: Response): Promise<void> => {
+	try {
+		const head = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+		const changed = (name: string) => {
+			const current = head.headers.get(name);
+			return current !== null && current !== cached.headers.get(name);
+		};
+		if (head.ok && (changed('Last-Modified') || changed('Content-Length'))) {
+			await cache.delete(url);
+		}
+	} catch {
+		// offline: the stored file stays
+	}
+};
+
+const fetchGeometry = async (url: string): Promise<Response> => {
+	const cache = await openCache();
+	const cached = await cache?.match(url);
+	if (cache && cached) {
+		void revalidate(cache, url, cached);
+		return cached;
+	}
+	const response = await fetch(url);
+	// Stored from a copy of the body, so the read below keeps its progress
+	if (cache && response.ok) cache.put(url, response.clone()).catch(() => {});
+	return response;
+};
+
 /** Fetches, triangulates and registers a geometry once; concurrent and repeated calls share the work. */
 export const loadGeometry = (url: string): Promise<void> => {
 	if (geometries.has(url)) return Promise.resolve();
@@ -74,7 +116,7 @@ export const loadGeometry = (url: string): Promise<void> => {
 		load = (async () => {
 			const progress: GridLoadProgress = { url, phase: 'download', loaded: 0, total: 0 };
 			try {
-				const response = await fetch(url);
+				const response = await fetchGeometry(url);
 				if (!response.ok) {
 					throw new Error(`grid geometry fetch failed (${response.status}): ${url}`);
 				}
