@@ -45,6 +45,24 @@ const NCEP_GFS025_GRID: GridData = {
 	zoom: 1
 };
 
+// RRFS v1 runs on the exact HRRR CONUS grid (1799×1059 Lambert conformal, 3 km),
+// shared by the hourly, 15-minutely and ensemble products.
+const NCEP_RRFS_CONUS_GRID: GridData = {
+	type: 'projectedFromBounds',
+	nx: 1799,
+	ny: 1059,
+	latitude: [21.138, 47.8424],
+	longitude: [-122.72, -60.918],
+	zoom: 3.5,
+	projection: {
+		λ0: -97.5,
+		ϕ0: 0,
+		ϕ1: 38.5,
+		ϕ2: 38.5,
+		name: 'LambertConformalConicProjection'
+	}
+};
+
 const METEOFRANCE_ARPEGE_WORLD025_GRID: GridData = {
 	type: 'regular',
 	nx: 1440,
@@ -193,7 +211,7 @@ const seamlessDomains: SeamlessDomain[] = [
 		label: 'MF Seamless',
 		grid: METEOFRANCE_ARPEGE_WORLD025_GRID,
 		time_interval: 'hourly',
-		model_interval: '3_hourly',
+		model_interval: '6_hourly',
 		layers: [
 			{
 				domainValue: 'meteofrance_arome_france0025',
@@ -223,7 +241,7 @@ const seamlessDomains: SeamlessDomain[] = [
 		value: 'cmc_gem_seamless',
 		label: 'GEM Seamless',
 		grid: CMC_GEM_GDPS_15KM_GRID,
-		time_interval: '3_hourly',
+		time_interval: 'hourly',
 		model_interval: '12_hourly',
 		layers: [
 			{ domainValue: 'cmc_gem_hrdps_west', minZoom: 4, maxForecastHours: 48 },
@@ -266,7 +284,7 @@ const seamlessDomains: SeamlessDomain[] = [
 		label: 'UKMO Seamless',
 		grid: UKMO_GLOBAL_DETERMINISTIC_10KM_GRID,
 		time_interval: 'hourly',
-		model_interval: '3_hourly',
+		model_interval: '6_hourly',
 		layers: [
 			{
 				domainValue: 'ukmo_uk_deterministic_2km',
@@ -638,7 +656,7 @@ export const domainOptions: Array<Domain> = [
 			dy: 0.5,
 			zoom: 1
 		},
-		time_interval: '6_hourly',
+		time_interval: '3_hourly',
 		model_interval: '6_hourly'
 	},
 	{
@@ -654,7 +672,7 @@ export const domainOptions: Array<Domain> = [
 			dy: 0.25,
 			zoom: 1
 		},
-		time_interval: '6_hourly',
+		time_interval: '3_hourly',
 		model_interval: '6_hourly'
 	},
 	{
@@ -707,7 +725,7 @@ export const domainOptions: Array<Domain> = [
 	},
 	{
 		value: 'ncep_hrrr_conus',
-		label: 'GFS HRRR Conus',
+		label: 'GFS HRRR CONUS',
 		grid: {
 			type: 'projectedFromBounds',
 			nx: 1799,
@@ -728,7 +746,7 @@ export const domainOptions: Array<Domain> = [
 	},
 	{
 		value: 'ncep_hrrr_conus_15min',
-		label: 'GFS HRRR Conus 15min',
+		label: 'GFS HRRR CONUS 15min',
 		grid: {
 			type: 'projectedFromBounds',
 			nx: 1799,
@@ -749,7 +767,7 @@ export const domainOptions: Array<Domain> = [
 	},
 	{
 		value: 'ncep_nbm_conus',
-		label: 'GFS NBM Conus',
+		label: 'GFS NBM CONUS',
 		grid: {
 			type: 'projectedFromGeographicOrigin',
 			nx: 2345,
@@ -773,7 +791,7 @@ export const domainOptions: Array<Domain> = [
 	},
 	{
 		value: 'ncep_nam_conus',
-		label: 'GFS NAM Conus',
+		label: 'GFS NAM CONUS',
 		grid: {
 			type: 'projectedFromBounds',
 			nx: 1799,
@@ -789,6 +807,48 @@ export const domainOptions: Array<Domain> = [
 				name: 'LambertConformalConicProjection'
 			}
 		},
+		time_interval: 'hourly',
+		model_interval: '6_hourly'
+	},
+	{
+		value: 'ncep_rrfs_north_america',
+		label: 'GFS RRFS North America',
+		grid: {
+			type: 'projectedFromProjectedOrigin',
+			nx: 1127,
+			ny: 683,
+			latitudeProjectionOrigin: -36.9303,
+			longitudeProjectionOrigin: -61,
+			dx: 0.1083,
+			dy: 0.1083,
+			zoom: 2.5,
+			projection: {
+				rotatedLat: 35,
+				rotatedLon: 67,
+				name: 'RotatedLatLonProjection'
+			}
+		},
+		time_interval: 'hourly',
+		model_interval: '6_hourly'
+	},
+	{
+		value: 'ncep_rrfs_conus',
+		label: 'GFS RRFS CONUS',
+		grid: NCEP_RRFS_CONUS_GRID,
+		time_interval: 'hourly',
+		model_interval: '6_hourly'
+	},
+	{
+		value: 'ncep_rrfs_conus_15min',
+		label: 'GFS RRFS CONUS 15min',
+		grid: NCEP_RRFS_CONUS_GRID,
+		time_interval: '15_minute',
+		model_interval: 'hourly'
+	},
+	{
+		value: 'ncep_rrfs_conus_ensemble',
+		label: 'GFS RRFS CONUS Ensemble',
+		grid: NCEP_RRFS_CONUS_GRID,
 		time_interval: 'hourly',
 		model_interval: '6_hourly'
 	},
@@ -855,7 +915,7 @@ export const domainOptions: Array<Domain> = [
 			dy: 180 / (721 - 1),
 			zoom: 1
 		},
-		time_interval: '6_hourly',
+		time_interval: '3_hourly',
 		model_interval: '6_hourly'
 	},
 	{
@@ -991,7 +1051,7 @@ export const domainOptions: Array<Domain> = [
 		value: 'cmc_gem_gdps_15km',
 		label: 'GEM Global',
 		grid: CMC_GEM_GDPS_15KM_GRID,
-		time_interval: '3_hourly',
+		time_interval: 'hourly',
 		model_interval: '12_hourly'
 	},
 	{
@@ -1084,22 +1144,22 @@ export const domainOptions: Array<Domain> = [
 			dy: 0.5,
 			zoom: 1
 		},
-		time_interval: '6_hourly',
+		time_interval: '3_hourly',
 		model_interval: '12_hourly'
 	},
 
 	// Geosphere Austria
 	{
-		value: 'geosphere_arome_austria',
-		label: 'Geosphere Austria',
+		value: 'geosphere_claef_austria',
+		label: 'Geosphere C-LAEF Austria',
 		grid: {
 			type: 'regular',
-			nx: 594,
-			ny: 492,
-			latMin: 42.981,
-			lonMin: 5.498,
-			dx: 0.028,
-			dy: 0.018,
+			nx: 1300,
+			ny: 945,
+			latMin: 43.002,
+			lonMin: 5.0317,
+			dx: 0.0135,
+			dy: 0.009,
 			zoom: 1
 		},
 		time_interval: 'hourly',
@@ -1121,7 +1181,7 @@ export const domainOptions: Array<Domain> = [
 			zoom: 5.2
 		},
 		time_interval: 'hourly',
-		model_interval: '3_hourly'
+		model_interval: '12_hourly'
 	},
 
 	// JMA
@@ -1161,7 +1221,7 @@ export const domainOptions: Array<Domain> = [
 			dy: 0.1,
 			zoom: 1
 		},
-		time_interval: 'hourly',
+		time_interval: '3_hourly',
 		model_interval: '3_hourly'
 	},
 
@@ -1171,7 +1231,7 @@ export const domainOptions: Array<Domain> = [
 		label: 'MF ARPEGE World',
 		grid: METEOFRANCE_ARPEGE_WORLD025_GRID,
 		time_interval: 'hourly',
-		model_interval: '3_hourly'
+		model_interval: '6_hourly'
 	},
 	{
 		value: 'meteofrance_arpege_europe',
@@ -1187,7 +1247,7 @@ export const domainOptions: Array<Domain> = [
 			zoom: 3.5
 		},
 		time_interval: 'hourly',
-		model_interval: '3_hourly'
+		model_interval: '6_hourly'
 	},
 	{
 		value: 'meteofrance_arome_france0025',
@@ -1267,8 +1327,9 @@ export const domainOptions: Array<Domain> = [
 			dy: 1 / 12,
 			zoom: 1
 		},
-		time_interval: 'hourly',
-		model_interval: '3_hourly'
+		time_interval: '3_hourly',
+		model_interval: '12_hourly',
+		wave_directions_towards: true
 	},
 	{
 		value: 'meteofrance_currents',
@@ -1323,7 +1384,7 @@ export const domainOptions: Array<Domain> = [
 			}
 		},
 		time_interval: 'hourly',
-		model_interval: '3_hourly'
+		model_interval: 'hourly'
 	},
 
 	// KMA
@@ -1434,8 +1495,8 @@ export const domainOptions: Array<Domain> = [
 				name: 'RotatedLatLonProjection'
 			}
 		},
-		time_interval: '6_hourly',
-		model_interval: '12_hourly'
+		time_interval: 'hourly',
+		model_interval: '3_hourly'
 	},
 	{
 		value: 'meteoswiss_icon_ch2',
@@ -1456,7 +1517,7 @@ export const domainOptions: Array<Domain> = [
 			}
 		},
 		time_interval: 'hourly',
-		model_interval: '3_hourly'
+		model_interval: '6_hourly'
 	},
 	{
 		value: 'meteoswiss_icon_ch2_ensemble',
@@ -1476,8 +1537,8 @@ export const domainOptions: Array<Domain> = [
 				name: 'RotatedLatLonProjection'
 			}
 		},
-		time_interval: '6_hourly',
-		model_interval: '12_hourly'
+		time_interval: 'hourly',
+		model_interval: '6_hourly'
 	},
 
 	// UKMO
@@ -1486,7 +1547,7 @@ export const domainOptions: Array<Domain> = [
 		label: 'UK Met Office 10km',
 		grid: UKMO_GLOBAL_DETERMINISTIC_10KM_GRID,
 		time_interval: 'hourly',
-		model_interval: '3_hourly'
+		model_interval: '6_hourly'
 	},
 	{
 		value: 'ukmo_uk_deterministic_2km',
@@ -1508,7 +1569,7 @@ export const domainOptions: Array<Domain> = [
 			}
 		},
 		time_interval: 'hourly',
-		model_interval: '3_hourly'
+		model_interval: 'hourly'
 	},
 	{
 		value: 'ukmo_global_ensemble_20km',

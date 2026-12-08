@@ -7,7 +7,7 @@
 		<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol/ol.css" />
 		<script src="https://cdn.jsdelivr.net/npm/ol/dist/ol.js"></script>
 		<!-- Basemap only: ol-mapbox-style renders a MapLibre style sheet with OpenLayers' own vector rendering. The weather layers need none of it. -->
-		<script src="https://unpkg.com/ol-mapbox-style@13.5.1/dist/olms.js"></script>
+		<script src="https://unpkg.com/ol-mapbox-style@13.10.0/dist/olms.js"></script>
 		<style>
 			html,
 			body,
@@ -24,7 +24,7 @@
 			const OMWeatherMapLayer = await import(
 				location.hostname === 'localhost'
 					? '../../dist/index.mjs' // local development
-					: 'https://unpkg.com/@openmeteo/weather-map-layer@0.2.0/dist/index.mjs' // x-release-please-version
+					: 'https://unpkg.com/@openmeteo/weather-map-layer@0.3.3/dist/index.mjs' // x-release-please-version
 			);
 
 			const olAdapter = OMWeatherMapLayer.addOpenLayersProtocolSupport(ol);
@@ -34,7 +34,7 @@
 
 			// Both layers share the same model / time step; only the variable differs.
 			// The vector source appends `&arrows=true` to request PBF arrow tiles.
-			const omUrl = `https://openmeteo.s3.amazonaws.com/data_spatial/dwd_icon/latest.json?time_step=current_time_1H&variable=wind_u_component_10m`;
+			const omUrl = `https://openmeteo.s3.amazonaws.com/data_spatial/ecmwf_ifs/latest.json?time_step=current_time_1H&variable=wind_u_component_10m`;
 
 			// Create sources — both are synchronous; TileJSON resolves on first load.
 			const rasterSource = olAdapter.createRasterSource('om://' + omUrl);

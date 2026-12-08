@@ -42,40 +42,10 @@ export const getColor = (
 	colorScale: RenderableColorScale,
 	px: number,
 	blend: boolean = false,
-	// Optional reusable buffer for the blended result. Hot paths (the raster
-	// worker's per-pixel loop) pass one to avoid allocating an array per pixel.
-	// The non-blend path returns the scale's own colour, so `out` is ignored there.
-	out?: [number, number, number, number]
-): [number, number, number, number] => {
-	switch (colorScale.type) {
-		case 'rgba': {
-			const colors = colorScale.colors;
-			const deltaPerIndex = (colorScale.max - colorScale.min) / colors.length;
-			const pos = (px - colorScale.min) / deltaPerIndex;
-			const index = Math.min(colors.length - 1, Math.max(0, Math.floor(pos)));
-			if (!blend) return colors[index];
-			const next = Math.min(colors.length - 1, index + 1);
-			const t = Math.min(1, Math.max(0, pos - index));
-			return lerpColor(colors[index], colors[next], t, out);
-		}
-		case 'breakpoint': {
-			const breakpoints = colorScale.breakpoints;
-			const colors = colorScale.colors;
-			const index = Math.max(0, findLastIndexLE(breakpoints, px));
-			if (!blend) return colors[index];
-			const next = Math.min(colors.length - 1, index + 1);
-			const lo = breakpoints[index];
-			const hi = breakpoints[next];
-			const t = hi > lo ? Math.min(1, Math.max(0, (px - lo) / (hi - lo))) : 0;
-			return lerpColor(colors[index], colors[next], t, out);
-		}
-		default: {
-			// This ensures exhaustiveness checking
-			const _exhaustive: never = colorScale;
-			throw new Error(`Unknown color scale: ${_exhaustive}`);
-		}
-	}
-};
+	// Optional reusable buffer for the blended result. The non-blend path returns
+	// the scale's own colour, so `out` is ignored there.
+	out: [number, number, number, number] = [0, 0, 0, 0]
+): [number, number, number, number] => makeColorSampler(colorScale, blend)(px, out);
 
 // A colour lookup specialised to one scale, with the per-tile invariants
 // (rgba index scale, breakpoint/colour arrays) resolved once. The raster worker
@@ -102,8 +72,9 @@ export const makeColorSampler = (
 			if (!blend) {
 				return (px) => colors[Math.min(last, Math.max(0, Math.floor((px - min) * scale)))];
 			}
+			// Blending anchors each colour at the centre of its band, hence the -0.5
 			return (px, out) => {
-				const pos = (px - min) * scale;
+				const pos = (px - min) * scale - 0.5;
 				const index = Math.min(last, Math.max(0, Math.floor(pos)));
 				const next = Math.min(last, index + 1);
 				const t = Math.min(1, Math.max(0, pos - index));
@@ -117,11 +88,25 @@ export const makeColorSampler = (
 			if (!blend) {
 				return (px) => colors[Math.max(0, findLastIndexLE(breakpoints, px))];
 			}
+			// Blending anchors each colour at the centre of its band, so the blended
+			// scale stays centred on the hard one instead of running half a band ahead.
+			// The open-ended last band mirrors the width of the band below it.
+			const centres = breakpoints.map((bp, i) =>
+				i < breakpoints.length - 1
+					? (bp + breakpoints[i + 1]) / 2
+					: bp + (bp - (breakpoints[i - 1] ?? bp)) / 2
+			);
+			// A fully transparent band stays transparent: its neighbours fade from the
+			// shared breakpoint instead of from the transparent band's centre.
+			const fadeFrom = centres.map((centre, i) =>
+				colors[i][3] === 0 && i < last ? breakpoints[i + 1] : centre
+			);
+			const fadeTo = centres.map((centre, i) => (colors[i][3] === 0 ? breakpoints[i] : centre));
 			return (px, out) => {
-				const index = Math.max(0, findLastIndexLE(breakpoints, px));
+				const index = Math.max(0, findLastIndexLE(centres, px));
 				const next = Math.min(last, index + 1);
-				const lo = breakpoints[index];
-				const hi = breakpoints[next];
+				const lo = fadeFrom[index];
+				const hi = fadeTo[next];
 				const t = hi > lo ? Math.min(1, Math.max(0, (px - lo) / (hi - lo))) : 0;
 				return lerpColor(colors[index], colors[next], t, out);
 			};
@@ -178,12 +163,17 @@ export const COLOR_SCALES_WITH_ALIASES: ColorScales = {
 	},
 	rain: COLOR_SCALES['precipitation'],
 	showers: COLOR_SCALES['precipitation'],
+	// A depth, not a rate: the precipitation palette, its own unit
 	snow_depth_water_equivalent: transformScale(
 		COLOR_SCALES['precipitation'] as BreakpointColorScale,
-		(b) => b * 200
+		(b) => b * 200,
+		'mm'
 	),
 	snowfall_height: freezingLevelHeightScale,
 	snowfall_water_equivalent: COLOR_SCALES['precipitation'],
+	// meteofrance_currents serves ocean_u_current/ocean_v_current, whose prefix
+	// lookup lands on 'ocean'
+	ocean: COLOR_SCALES['ocean_current'],
 	wave: COLOR_SCALES['swell'],
 	wind_wave_height: COLOR_SCALES['swell'],
 	swell_wave_height: COLOR_SCALES['swell'],

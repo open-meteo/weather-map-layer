@@ -21,6 +21,13 @@ export interface DataIdentityOptions {
 	domain: Domain;
 	variable: string;
 	bounds: Bounds | undefined;
+	/**
+	 * Length in hours of the file's time step, which rules turning
+	 * accumulations into rates divide by: the `delta_time_hours` parameter of
+	 * the om URL. The host application sets it from the run's valid times;
+	 * the protocol only passes it on to the reader.
+	 */
+	deltaTimeHours?: number;
 }
 
 export type InterpolationMethod = 'nearest' | 'linear' | 'cubic' | 'monotone';
@@ -332,6 +339,12 @@ export interface Domain {
 	grid: GridData;
 	time_interval: ModelDt;
 	model_interval: ModelUpdateInterval;
+	/**
+	 * Set where the files store wave directions as the direction the waves
+	 * travel towards. The API and the other wave models give the direction
+	 * they come from, so the reader turns these around to that convention.
+	 */
+	wave_directions_towards?: boolean;
 }
 
 export type ModelDt =

@@ -4,8 +4,8 @@
 		<title>Open-Meteo Weather Map Layer - Mapbox GL Example</title>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
-		<link rel="stylesheet" href="https://unpkg.com/mapbox-gl@3.30.0/dist/mapbox-gl.css" />
-		<script src="https://unpkg.com/mapbox-gl@3.30.0/dist/mapbox-gl.js"></script>
+		<link rel="stylesheet" href="https://unpkg.com/mapbox-gl@3.36.0/dist/mapbox-gl.css" />
+		<script src="https://unpkg.com/mapbox-gl@3.36.0/dist/mapbox-gl.js"></script>
 		<style>
 			html,
 			body,
@@ -22,7 +22,7 @@
 			const OMWeatherMapLayer = await import(
 				location.hostname === 'localhost'
 					? '../../dist/index.mjs' // local development
-					: 'https://unpkg.com/@openmeteo/weather-map-layer@0.2.0/dist/index.mjs' // x-release-please-version
+					: 'https://unpkg.com/@openmeteo/weather-map-layer@0.3.3/dist/index.mjs' // x-release-please-version
 			);
 
 			mapboxgl.accessToken = 'XXX'; // replace with your Mapbox access token
@@ -47,9 +47,9 @@
 			});
 
 			// below url is used to request 'latest.json' and get the nearest timestep to "current local time" + 1 hour
-			const omUrl = `https://openmeteo.s3.amazonaws.com/data_spatial/dwd_icon/latest.json?time_step=current_time_1H&variable=temperature_2m`;
+			const omUrl = `https://openmeteo.s3.amazonaws.com/data_spatial/ecmwf_ifs/latest.json?time_step=current_time_1H&variable=temperature_2m`;
 			// example of an actual omUrl:
-			// const omUrl = `om://https://openmeteo.s3.amazonaws.com/data_spatial/dwd_icon/2025/06/06/1200Z/2025-06-06T1200.om?variable=temperature_2m`;
+			// const omUrl = `om://https://openmeteo.s3.amazonaws.com/data_spatial/ecmwf_ifs/2025/06/06/1200Z/2025-06-06T1200.om?variable=temperature_2m`;
 
 			map.on('load', () => {
 				// A custom raster source (Mapbox's CustomSourceInterface), added like any other source.

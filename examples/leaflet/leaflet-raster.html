@@ -7,7 +7,7 @@
 		<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 		<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 		<!-- Basemap only: MapLibre + the maplibre-gl-leaflet plugin render a vector style sheet as the Leaflet base layer (see the end of the module script). The weather layer needs neither. -->
-		<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.10.0/dist/maplibre-gl.css" />
+		<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.20.0/dist/maplibre-gl.css" />
 		<style>
 			html,
 			body,
@@ -24,7 +24,7 @@
 			const OMWeatherMapLayer = await import(
 				location.hostname === 'localhost'
 					? '../../dist/index.mjs' // local development
-					: 'https://unpkg.com/@openmeteo/weather-map-layer@0.2.0/dist/index.mjs' // x-release-please-version
+					: 'https://unpkg.com/@openmeteo/weather-map-layer@0.3.3/dist/index.mjs' // x-release-please-version
 			);
 
 			// Builds a custom L.TileLayer subclass that intercepts "om://" URLs and routes them through omProtocol.
@@ -52,7 +52,7 @@
 			updateBounds();
 
 			// Create the om:// tile layer. The URL points at a TileJSON endpoint, tile templates and bounds are resolved automatically from the response.
-			const omUrl = `https://openmeteo.s3.amazonaws.com/data_spatial/dwd_icon/latest.json?time_step=current_time_1H&variable=temperature_2m`;
+			const omUrl = `https://openmeteo.s3.amazonaws.com/data_spatial/ecmwf_ifs/latest.json?time_step=current_time_1H&variable=temperature_2m`;
 
 			leafletAdapter
 				.createTileLayer('om://' + omUrl, {
@@ -65,7 +65,7 @@
 			// layer above is a plain Leaflet GridLayer, the protocol and its adapter fully support
 			// native Leaflet and do not depend on MapLibre.
 			// MapLibre 6 ships as ES module while the plugin expects it as the global `maplibregl`.
-			window.maplibregl = await import('https://unpkg.com/maplibre-gl@6.10.0/dist/maplibre-gl.mjs');
+			window.maplibregl = await import('https://unpkg.com/maplibre-gl@6.20.0/dist/maplibre-gl.mjs');
 			await import('https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js');
 
 			// The basemap is added after the weather layer, so it gets its own pane below the
