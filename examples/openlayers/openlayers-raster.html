@@ -7,7 +7,7 @@
 		<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol/ol.css" />
 		<script src="https://cdn.jsdelivr.net/npm/ol/dist/ol.js"></script>
 		<!-- Basemap only: ol-mapbox-style renders a MapLibre style sheet with OpenLayers' own vector rendering. The weather layer needs none of it. -->
-		<script src="https://unpkg.com/ol-mapbox-style@13.5.1/dist/olms.js"></script>
+		<script src="https://unpkg.com/ol-mapbox-style@13.10.0/dist/olms.js"></script>
 		<style>
 			html,
 			body,
@@ -24,7 +24,7 @@
 			const OMWeatherMapLayer = await import(
 				location.hostname === 'localhost'
 					? '../../dist/index.mjs' // local development
-					: 'https://unpkg.com/@openmeteo/weather-map-layer@0.3.2/dist/index.mjs' // x-release-please-version
+					: 'https://unpkg.com/@openmeteo/weather-map-layer@0.3.3/dist/index.mjs' // x-release-please-version
 			);
 
 			const olAdapter = OMWeatherMapLayer.addOpenLayersProtocolSupport(ol);

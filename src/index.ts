@@ -11,6 +11,7 @@ export {
 export { isSeamlessDomain, getConcreteDomainValue, selectSeamlessLayers } from './domain-helpers';
 export {
 	getValueFromLatLong,
+	getCellFromLatLong,
 	clearBlockCache,
 	clearBackends,
 	getRanges,
