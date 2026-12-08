@@ -6,6 +6,7 @@ export { createOmProtocol } from './om-protocol-core';
 export { isSeamlessDomain, getConcreteDomainValue, selectSeamlessLayers } from './domain-helpers';
 export {
 	getValueFromLatLong,
+	getCellFromLatLong,
 	clearBlockCache,
 	clearBackends,
 	getRanges,
