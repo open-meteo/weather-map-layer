@@ -499,7 +499,7 @@ const colorScaleDefinitions: Record<string, ColorScaleDefinition> = {
 	},
 	temperature_2m_anomaly: {
 		unit: 'K',
-		breakpoints: [-5, -4, -3, -2, -1, 0.5, 0, 0.5, 1, 2, 3, 4, 5],
+		breakpoints: [-5, -4, -3, -2, -1, -0.5, 0, 0.5, 1, 2, 3, 4, 5],
 		colorSegments: [
 			{ range: [-5, 0.0], colors: ['#0000ff', '#ffffff'] },
 			{ range: [0.0, 5], colors: ['#ffffff', '#ff0000'] }

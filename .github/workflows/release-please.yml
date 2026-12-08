@@ -11,6 +11,10 @@ permissions:
   pull-requests: write # to create release PR (googleapis/release-please-action)
   issues: write # to create labels (googleapis/release-please-action)
 
+# Serialise runs so two pushes can't race on the release tag and PR labels
+concurrency:
+  group: release-please
+
 jobs:
   release-please:
     runs-on: ubuntu-latest
@@ -23,6 +27,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         if: ${{ steps.release.outputs.release_created }}
+        with:
+          # Publish the tagged commit, not the commit that triggered this run
+          ref: ${{ steps.release.outputs.tag_name }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v7.1.0

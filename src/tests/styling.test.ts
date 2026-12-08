@@ -19,23 +19,57 @@ describe('getColor', () => {
 		expect(getColor(scale, 15, false)).toEqual([100, 0, 0, 1]);
 	});
 
-	test('blend interpolates between adjacent band colours', () => {
-		// px 15 is halfway between breakpoints 10 and 20
-		expect(getColor(scale, 15, true)).toEqual([150, 0, 0, 1]);
+	test('blend anchors each colour at the centre of its band', () => {
+		// band centres are 5, 15 and 25 (the open last band mirrors the one below)
+		expect(getColor(scale, 15, true)).toEqual([100, 0, 0, 1]);
+		// a breakpoint is halfway between the two neighbouring bands
+		expect(getColor(scale, 10, true)).toEqual([50, 0, 0, 1]);
+		expect(getColor(scale, 20, true)).toEqual([150, 0, 0, 1]);
 	});
 
-	test('blend fills and returns the provided out buffer (no per-call allocation)', () => {
+	test('blend holds the first and last colour outside the outer band centres', () => {
+		expect(getColor(scale, 2, true)).toEqual([0, 0, 0, 1]);
+		expect(getColor(scale, 30, true)).toEqual([200, 0, 0, 1]);
+	});
+
+	test('blend keeps a fully transparent band transparent', () => {
+		const precipitation = getColorScale('precipitation', false);
+		// below the first visible band (0.055 mm/h)
+		expect(getColor(precipitation, 0.02, true)[3]).toBe(0);
+		expect(getColor(precipitation, 0.05, true)[3]).toBe(0);
+		// fades in from the breakpoint to the centre of the first visible band
+		expect(getColor(precipitation, 0.09125, true)[3]).toBeCloseTo(0.2);
+		expect(getColor(precipitation, 0.1275, true)[3]).toBeCloseTo(0.4);
+	});
+
+	test('blend anchors rgba colours at the centre of their band', () => {
+		const rgba: RenderableColorScale = {
+			type: 'rgba',
+			unit: '',
+			min: 0,
+			max: 20,
+			colors: [
+				[0, 0, 0, 1],
+				[100, 0, 0, 1]
+			]
+		};
+		expect(getColor(rgba, 2, true)).toEqual([0, 0, 0, 1]);
+		expect(getColor(rgba, 10, true)).toEqual([50, 0, 0, 1]);
+		expect(getColor(rgba, 15, true)).toEqual([100, 0, 0, 1]);
+	});
+
+	test('blend fills and returns the provided out buffer', () => {
 		const out: [number, number, number, number] = [0, 0, 0, 0];
-		const result = getColor(scale, 15, true, out);
+		const result = getColor(scale, 20, true, out);
 		expect(result).toBe(out); // same reference => reused, not freshly allocated
 		expect(out).toEqual([150, 0, 0, 1]);
 	});
 
 	test('the out buffer is reused (overwritten) across calls', () => {
 		const out: [number, number, number, number] = [0, 0, 0, 0];
-		expect(getColor(scale, 12.5, true, out)).toBe(out); // t=0.25 -> [125,0,0,1]
-		expect(getColor(scale, 17.5, true, out)).toBe(out); // t=0.75 -> [175,0,0,1]
-		expect(out).toEqual([175, 0, 0, 1]);
+		expect(getColor(scale, 7.5, true, out)).toBe(out); // t=0.25 -> [25,0,0,1]
+		expect(getColor(scale, 12.5, true, out)).toBe(out); // t=0.75 -> [75,0,0,1]
+		expect(out).toEqual([75, 0, 0, 1]);
 	});
 });
 
