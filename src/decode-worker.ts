@@ -13,7 +13,7 @@
  */
 import { BrowserBlockCache } from '@openmeteo/file-reader';
 
-import { WeatherMapLayerFileReader } from './om-file-reader';
+import { type ReadContext, WeatherMapLayerFileReader } from './om-file-reader';
 
 import type { Data, DimensionRange } from './types';
 
@@ -37,6 +37,8 @@ export interface DecodeWorkerReadMessage {
 	url: string;
 	variable: string;
 	ranges: DimensionRange[] | null;
+	/** What the protocol knows about the file (see ReadContext); plain data. */
+	context: ReadContext;
 }
 
 interface DecodeWorkerCancelMessage {
@@ -111,7 +113,8 @@ self.onmessage = async (message: MessageEvent<DecodeWorkerRequest>): Promise<voi
 				request.url,
 				request.variable,
 				request.ranges,
-				controller.signal
+				controller.signal,
+				request.context
 			);
 			post({ type: 'data', id: request.id, data }, transferListOf([data.values, data.directions]));
 		} catch (error) {

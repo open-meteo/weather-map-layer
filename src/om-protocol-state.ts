@@ -204,13 +204,17 @@ export const ensureData = async (
 				// derivation loops freeze mobile for hundreds of ms when run here.
 				// An error the worker *posts* is a real data error and propagates;
 				// only a crash of the worker itself falls back to the inline read.
+				const context = {
+					deltaTimeHours: state.dataOptions.deltaTimeHours,
+					domain: state.dataOptions.domain
+				};
 				const readInline = (): Promise<Data> =>
 					omFileReader.readVariable(
 						state.omFileUrl,
 						state.dataOptions.variable,
 						state.ranges,
 						entry.controller.signal,
-						{ deltaTimeHours: state.dataOptions.deltaTimeHours, domain: state.dataOptions.domain }
+						context
 					);
 				const decodeWorker = omProtocolInstance?.decodeWorker;
 				const data =
@@ -220,7 +224,8 @@ export const ensureData = async (
 									state.omFileUrl,
 									state.dataOptions.variable,
 									state.ranges,
-									entry.controller.signal
+									entry.controller.signal,
+									context
 								)
 								.catch((error: Error) =>
 									error.name === 'DecodeWorkerBroken' ? readInline() : Promise.reject(error)

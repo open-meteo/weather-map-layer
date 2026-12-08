@@ -17,7 +17,7 @@ import type {
 	DecodeWorkerResponse
 } from './decode-worker';
 import DecodeWorker from './decode-worker?worker&inline';
-import type { FileReaderConfig } from './om-file-reader';
+import type { FileReaderConfig, ReadContext } from './om-file-reader';
 
 import type { Data, DimensionRange } from './types';
 
@@ -145,14 +145,16 @@ export class DecodeWorkerClient {
 		url: string,
 		variable: string,
 		ranges: DimensionRange[] | null,
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		context: ReadContext = {}
 	): Promise<Data> {
 		const message = (id: number): DecodeWorkerReadMessage => ({
 			type: 'read',
 			id,
 			url,
 			variable,
-			ranges
+			ranges,
+			context
 		});
 		const response = await this.request(message, 'data', signal);
 		return response.data;
@@ -161,13 +163,15 @@ export class DecodeWorkerClient {
 
 /**
  * The decode worker for a fileReaderConfig, or undefined when the environment
- * has no workers or the host did not opt in with `workerCacheOptions`.
+ * has no workers or the host did not opt in with `workerCacheOptions`. Also
+ * undefined with custom `derivationRules`: rules are functions, which cannot
+ * be sent to the worker, and its reader would derive with the defaults.
  */
 export const createDecodeWorkerClient = (
 	config: FileReaderConfig
 ): DecodeWorkerClient | undefined => {
 	if (typeof Worker === 'undefined' || typeof window === 'undefined') return undefined;
-	if (!config.workerCacheOptions) return undefined;
+	if (!config.workerCacheOptions || config.derivationRules) return undefined;
 	try {
 		return new DecodeWorkerClient({
 			useSAB: config.useSAB ?? typeof SharedArrayBuffer !== 'undefined',
