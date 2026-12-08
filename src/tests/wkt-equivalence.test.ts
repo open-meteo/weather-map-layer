@@ -27,8 +27,11 @@ const UNSERVED = new Set([
 	'ncep_rrfs_conus_ensemble'
 ]);
 
-// Seamless composites are client-side only: the server has no `crs_wkt` for them.
-const concreteDomains: Domain[] = domainOptions.filter((d) => !isSeamlessDomain(d));
+// Seamless composites only exist client-side: no file is served for them, so
+// there is no crs_wkt to compare against.
+const concreteDomains = domainOptions.filter(
+	(d): d is Domain => 'grid' in d && !!d.grid && !isSeamlessDomain(d)
+);
 
 // Grid values equal to their own index, so a nearest-neighbour lookup returns
 // the cell index and two grids agree exactly when they place a point in the
