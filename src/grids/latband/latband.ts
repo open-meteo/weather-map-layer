@@ -253,6 +253,12 @@ export class LatBandGrid implements GridInterface {
 		return [...west, ...east, west[0]];
 	}
 
+	getCellPolygon(): Array<[number, number]> | null {
+		// Not derived yet: a native cell is the Voronoi cell of its centre, and
+		// the triangulation has no lookup from a centre to its triangles
+		return null;
+	}
+
 	getCoveringRanges(
 		_south: number,
 		_west: number,
