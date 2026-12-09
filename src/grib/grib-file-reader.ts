@@ -1,13 +1,14 @@
 /**
- * Reads variables from GRIB2 files that come with an NCEP `.idx` inventory,
- * like NOAA's GFS archive on S3. The inventory names every message with its
+ * Reads variables from GRIB2 files that come with an index of their messages:
+ * an NCEP `.idx` inventory, like NOAA's GFS archive on S3, or an ECMWF
+ * `.index` file, like its open data. The index names every message with its
  * byte offset, so a variable costs one small index fetch and one range
  * request for its message; nothing else of the multi-hundred-megabyte file is
  * downloaded. The message is decoded in full (GRIB packs the whole grid as
  * one unit), cached, and the requested range is cut from it.
  *
- * The URL is that of the index file; the GRIB file is the same URL without
- * the `.idx` suffix, as NCEP lays them out.
+ * The URL is that of the index file; its suffix tells which product it
+ * belongs to, and the product where the GRIB file is.
  */
 import {
 	type VariableDerivationRule,
@@ -16,14 +17,9 @@ import {
 	variableAvailable
 } from '../derivation-rules';
 
-import { gfsCompanionIndexUrls, gfsGribVariable, gfsStoredVariables } from './gfs';
 import { decodeGrib2, toSouthWestOrigin } from './grib2-decoder';
-import {
-	type GribIndexRecord,
-	findGribRecord,
-	gribRecordRange,
-	parseGribIndex
-} from './grib-index';
+import { type GribIndexRecord, gribRecordRange } from './grib-index';
+import { type GribProduct, type GribVariable, gribProductOf } from './grib-product';
 
 import type { Data, DimensionRange } from '../types';
 
@@ -34,7 +30,13 @@ export interface GribReaderConfig {
 }
 
 /** Whether a data URL names a GRIB index file rather than an `.om` file. */
-export const isGribIndexUrl = (url: string): boolean => url.endsWith('.idx');
+export const isGribIndexUrl = (url: string): boolean => gribProductOf(url) !== undefined;
+
+const productOf = (indexUrl: string): GribProduct => {
+	const product = gribProductOf(indexUrl);
+	if (!product) throw new Error(`Not a GRIB index URL: ${indexUrl}`);
+	return product;
+};
 
 /** An index record together with the GRIB file it points into. */
 interface FileRecord extends GribIndexRecord {
@@ -43,6 +45,7 @@ interface FileRecord extends GribIndexRecord {
 
 /** The records a read can draw on, and the variable names they serve. */
 interface GribSource {
+	product: GribProduct;
 	records: FileRecord[];
 	stored: ReadonlySet<string>;
 }
@@ -78,8 +81,8 @@ export class GribFileReader {
 	/**
 	 * Read `variable` for `ranges` of the grid (all of it when null) from the
 	 * GRIB file indexed by `indexUrl`, through the derivation rules where one
-	 * claims the variable. Precipitation and showers come as rates from GFS,
-	 * so they are per hour without a time step, and `deltaTimeHours` is only
+	 * claims the variable. Precipitation and showers are read from rates, so
+	 * they are per hour without a time step, and `deltaTimeHours` is only
 	 * handed to rules asking for it.
 	 */
 	async readVariable(
@@ -141,10 +144,11 @@ export class GribFileReader {
 		variable: string,
 		signal?: AbortSignal
 	): Promise<GribSource> {
+		const product = productOf(indexUrl);
 		let records = await this.index(indexUrl);
-		let stored = gfsStoredVariables(records);
+		let stored = product.storedVariables(records);
 		if (!variableAvailable(variable, stored, this.config.derivationRules)) {
-			for (const companion of gfsCompanionIndexUrls(indexUrl)) {
+			for (const companion of product.companionIndexUrls(indexUrl)) {
 				signal?.throwIfAborted();
 				try {
 					records = records.concat(await this.index(companion));
@@ -152,18 +156,19 @@ export class GribFileReader {
 					// A time step without the companion file has nothing more to offer
 				}
 			}
-			stored = gfsStoredVariables(records);
+			stored = product.storedVariables(records);
 		}
-		return { records, stored };
+		return { product, records, stored };
 	}
 
 	private index(indexUrl: string): Promise<FileRecord[]> {
 		let pending = this.indexes.get(indexUrl);
 		if (!pending) {
-			const fileUrl = indexUrl.slice(0, -'.idx'.length);
+			const product = productOf(indexUrl);
+			const fileUrl = product.fileUrl(indexUrl);
 			pending = this.fetchWithRetries(indexUrl)
 				.then((response) => response.text())
-				.then((text) => parseGribIndex(text).map((record) => ({ ...record, fileUrl })));
+				.then((text) => product.parseIndex(text).map((record) => ({ ...record, fileUrl })));
 			// A failed fetch is not kept, so the next read retries it
 			pending.catch(() => this.indexes.delete(indexUrl));
 			this.indexes.set(indexUrl, pending);
@@ -181,11 +186,11 @@ export class GribFileReader {
 	 */
 	private readField(source: GribSource, variable: string, signal?: AbortSignal) {
 		signal?.throwIfAborted();
-		const spec = gfsGribVariable(variable);
+		const spec = source.product.variable(variable);
 		if (!spec) {
-			throw new Error(`Variable ${variable} has no GFS GRIB record`);
+			throw new Error(`Variable ${variable} has no ${source.product.name} GRIB record`);
 		}
-		const record = findGribRecord(source.records, spec.name, spec.level, spec.steps ?? ['instant']);
+		const record = source.product.findRecord(source.records, spec);
 		if (!record) {
 			throw new Error(`Variable: ${variable} not found`);
 		}
@@ -260,7 +265,7 @@ export class GribFileReader {
 
 	private async loadField(
 		record: FileRecord,
-		spec: NonNullable<ReturnType<typeof gfsGribVariable>>,
+		spec: GribVariable,
 		signal: AbortSignal
 	): Promise<DecodedField> {
 		const response = await this.fetchWithRetries(record.fileUrl, gribRecordRange(record), signal);

@@ -358,6 +358,17 @@ Variables are requested by their Open-Meteo names; `gfsGribVariable(name)` tells
 
 See `examples/gfs-archive.html` for a run and forecast hour picker over the archive.
 
+### ECMWF open data
+
+ECMWF's open data (`data.ecmwf.int`, the last four days; mirrored on AWS as `ecmwf-forecasts`, back to 2023) is read the same way. Its indexes are `.index` files with one JSON object per message, the GRIB file is the same URL ending in `.grib2`, and the messages are CCSDS-compressed:
+
+```ts
+// IFS 0.25°, run 2026-12-09 00Z, forecast hour 3
+const omUrl = `https://data.ecmwf.int/forecasts/20261209/00z/ifs/0p25/oper/20261209000000-3h-oper-fc.index?domain=ecmwf_ifs025&variable=temperature_2m`;
+```
+
+`ecmwfGribVariable(name)` and `ecmwfStoredVariables(parseEcmwfIndex(text))` are the counterparts of the GFS functions. `precipitation` is the precipitation rate at the valid time (`tprate`); the sums ECMWF accumulates from the start of the run (`tp`, snowfall, radiation) are not read, and neither are the members of the ensemble files.
+
 ## Seamless Composite Domains
 
 Several domains support a **seamless mode**: a composite of a base model and one or more finer regional ones. At every point the finest model that is active at the current zoom level and has data there is shown, so the map switches to a finer model over its area and falls back to the coarser one elsewhere.
