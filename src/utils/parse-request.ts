@@ -3,6 +3,7 @@ import {
 	defaultDerivationRules,
 	variableSupportsBarbs
 } from '../derivation-rules';
+import { getLocalOmFile } from '../local-files';
 
 import { currentBounds, setClippingBounds } from './bounds';
 import { type ResolvedClippingOptions, resolveClippingOptions } from './clipping';
@@ -91,6 +92,33 @@ const defaultResolveDataIdentity = (
 ): DataIdentityOptions => {
 	const { baseUrl, params } = urlComponents;
 
+	const variable = params.get('variable');
+	if (!variable) {
+		throw new Error(`Variable is required but not defined`);
+	}
+
+	// The length of the step an accumulation covers, from the host's knowledge
+	// of the run's valid times; anything but a positive number means unknown
+	const rawDeltaTimeHours = Number(params.get('delta_time_hours'));
+	const deltaTimeHours =
+		Number.isFinite(rawDeltaTimeHours) && rawDeltaTimeHours > 0 ? rawDeltaTimeHours : undefined;
+
+	// A registered local file has no domain to look up: it stands in as its
+	// own, with the grid read from its crs_wkt on registration
+	const local = getLocalOmFile(baseUrl);
+	if (local) {
+		const grid = local.grids.get(variable);
+		if (!grid) {
+			throw new Error(`Variable ${variable} not found in local file`);
+		}
+		return {
+			domain: { value: baseUrl, grid, time_interval: 'hourly', model_interval: 'hourly' },
+			variable,
+			bounds: currentBounds,
+			deltaTimeHours
+		};
+	}
+
 	const domainValue = baseUrl.match(RESOLVE_DOMAIN_REGEX)?.groups?.domain;
 
 	if (!domainValue) {
@@ -101,24 +129,7 @@ const defaultResolveDataIdentity = (
 		throw new Error(`Invalid domain: ${domainValue}`);
 	}
 
-	const variable = params.get('variable');
-	if (!variable) {
-		throw new Error(`Variable is required but not defined`);
-	}
-
-	const mapBounds = currentBounds;
-
-	// The length of the step an accumulation covers, from the host's knowledge
-	// of the run's valid times; anything but a positive number means unknown
-	const deltaTimeHours = Number(params.get('delta_time_hours'));
-
-	return {
-		domain,
-		variable,
-		bounds: mapBounds,
-		deltaTimeHours:
-			Number.isFinite(deltaTimeHours) && deltaTimeHours > 0 ? deltaTimeHours : undefined
-	};
+	return { domain, variable, bounds: currentBounds, deltaTimeHours };
 };
 
 const defaultResolveRenderOptions = (

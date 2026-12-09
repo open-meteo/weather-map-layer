@@ -26,6 +26,12 @@ export {
 export { getCachedResolvedClipping } from './utils/parse-request';
 export { wktToGridData } from './utils/wkt';
 export { getColor, getColorScale } from './utils/styling';
+export {
+	registerLocalOmFile,
+	unregisterLocalOmFile,
+	getLocalOmFile,
+	isLocalOmUrl
+} from './local-files';
 
 // Classes
 
@@ -63,6 +69,7 @@ export { addOpenLayersProtocolSupport } from './adapters/openlayers';
 
 // Types
 
+export type { LocalOmFile } from './local-files';
 export type { ActiveSeamlessLayer, SeamlessLayerFilter } from './domain-helpers';
 export type {
 	ArrowStyle,
