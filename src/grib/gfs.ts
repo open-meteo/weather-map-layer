@@ -11,23 +11,22 @@
  * Both products name their records alike, so one table serves both; a name
  * a product does not write is simply not found in its index.
  */
-import type { GribIndexRecord, GribStepKind } from './grib-index';
+import {
+	type GribIndexRecord,
+	type GribStepKind,
+	findGribRecord,
+	parseGribIndex
+} from './grib-index';
+import type { GribProduct, GribVariable } from './grib-product';
 
 /** The record a variable is read from, and how its unit becomes Open-Meteo's. */
-export interface GfsGribVariable {
-	/** Parameter abbreviation in the index, e.g. `TMP`. */
-	name: string;
-	/** Level description in the index, e.g. `2 m above ground`. */
-	level: string;
+export interface GfsGribVariable extends GribVariable {
 	/**
 	 * Step kinds to accept, in order of preference. Instantaneous unless set:
 	 * fields a product only writes as period statistics (fluxes, cloud cover
 	 * in the surface flux files) list the statistic.
 	 */
 	steps?: GribStepKind[];
-	/** Unit conversion `value * multiply + add`, applied after decoding. */
-	multiply?: number;
-	add?: number;
 }
 
 const KELVIN: Pick<GfsGribVariable, 'add'> = { add: -273.15 };
@@ -179,3 +178,15 @@ export const gfsCompanionIndexUrls = (indexUrl: string): string[] =>
 	/\.pgrb2\.0p25\.f\d{3}\.idx$/.test(indexUrl)
 		? [indexUrl.replace('.pgrb2.0p25.', '.pgrb2b.0p25.')]
 		: [];
+
+export const gfsProduct: GribProduct = {
+	name: 'GFS',
+	// The GRIB file is the index URL without the `.idx` suffix, as NCEP lays them out
+	fileUrl: (indexUrl) => indexUrl.slice(0, -'.idx'.length),
+	parseIndex: parseGribIndex,
+	variable: gfsGribVariable,
+	findRecord: (records, variable: GfsGribVariable) =>
+		findGribRecord(records, variable.name, variable.level, variable.steps ?? ['instant']),
+	storedVariables: gfsStoredVariables,
+	companionIndexUrls: gfsCompanionIndexUrls
+};
