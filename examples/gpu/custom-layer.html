@@ -48,8 +48,8 @@
 			<label>
 				Domain
 				<select id="domain">
-					<option value="dwd_icon" selected>dwd_icon (regular, global)</option>
-					<option value="dwd_icon_seamless">dwd_icon_seamless (composite)</option>
+					<option value="ncep_gfs013" selected>ncep_gfs013 (regular, global)</option>
+					<option value="meteofrance_seamless">meteofrance_seamless (composite)</option>
 					<option value="ecmwf_ifs">ecmwf_ifs (reduced gaussian)</option>
 					<option value="ncep_hrrr_conus">ncep_hrrr_conus (LCC projected)</option>
 					<option value="dmi_harmonie_arome_europe">dmi_harmonie_arome_europe (LCC)</option>
@@ -89,8 +89,8 @@
 
 			const OMWeatherMapLayer = await import(
 				location.hostname === 'localhost'
-					? '../../dist/index.mjs' // local development
-					: 'https://unpkg.com/@openmeteo/weather-map-layer@0.2.2/dist/index.mjs' // x-release-please-version
+					? '../../dist/gpu.mjs' // local development
+					: 'https://unpkg.com/@openmeteo/weather-map-layer@0.2.2/dist/gpu.mjs' // x-release-please-version
 			);
 
 			// The GPU layer takes the same om:// URLs as the tile protocol; changing

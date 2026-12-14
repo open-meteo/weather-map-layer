@@ -148,6 +148,10 @@ For the vector source examples there is the `examples/vector` sub-directory with
 - `examples/vector/temperature-labels.html` – displays all grid points for a model, using value data to show temperature labels.
 - `examples/vector/wind-arrows.html` – displays wind map with directional arrows.
 
+### GPU layer (experimental)
+
+`WeatherGpuLayer` is a MapLibre custom layer that renders a weather field on the GPU instead of through tiles. It has its own entry point, `@openmeteo/weather-map-layer/gpu`, so the main bundle does not contain it, and its API may still change between minor releases. See [src/gpu/README.md](./src/gpu/README.md) and `examples/gpu/custom-layer.html`.
+
 ## Framework Adapters
 
 The core `omProtocol` handler is designed for MapLibre GL JS, but this package also ships adapters for **Mapbox GL JS**, **Leaflet**, **OpenLayers** and **CesiumJS**. Each adapter provides `addProtocol` / `removeProtocol` plus factory methods for creating map-library-native source or layer objects. See `examples/leaflet`, `examples/openlayers`, `examples/mapbox` and `examples/cesium`.

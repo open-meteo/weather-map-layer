@@ -21,9 +21,14 @@ The per-pixel projection, interpolation and colour mapping are GLSL ports in
 
 ## Usage
 
+The layer has its own entry point, so the main bundle stays free of it:
+
 ```js
-maplibregl.addProtocol('om', OMWeatherMapLayer.omProtocol); // popups etc. still work
-const layer = new OMWeatherMapLayer.WeatherGpuLayer({ opacity: 0.75 });
+import { omProtocol } from '@openmeteo/weather-map-layer';
+import { WeatherGpuLayer } from '@openmeteo/weather-map-layer/gpu';
+
+maplibregl.addProtocol('om', omProtocol); // popups etc. still work
+const layer = new WeatherGpuLayer({ opacity: 0.75 });
 map.addLayer(layer, 'waterway-tunnel');
 await layer.setUrl('om://…/2025-06-06T1200.om?variable=temperature_2m');
 ```

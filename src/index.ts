@@ -8,7 +8,6 @@ export {
 	getCellFromLatLong,
 	clearBlockCache,
 	getDataState,
-	getStateValues,
 	clearBackends,
 	getRanges,
 	getProtocolInstance
@@ -56,16 +55,6 @@ export {
 	ARROW_LATTICE,
 	BARB_LATTICE
 } from './utils/constants';
-
-// GPU custom layer (experimental, see src/gpu/README.md)
-
-export { WeatherGpuLayer } from './gpu/layer';
-export type { WeatherGpuLayerOptions } from './gpu/layer';
-export { detectGpuSupport } from './gpu/support';
-export type { GpuSupport } from './gpu/support';
-export type { GpuArrowConfig } from './gpu/arrows';
-export type { GpuParticleConfig } from './gpu/particles';
-export type { GpuContourStyle } from './gpu/renderer';
 
 // Adapters
 

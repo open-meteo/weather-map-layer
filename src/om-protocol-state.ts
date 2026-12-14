@@ -227,7 +227,7 @@ export const ensureData = async (
 				state.data = data;
 				return data;
 			} catch (error) {
-				// Recorded so getDataState can report 'error' — MapLibre counts
+				// Recorded so getDataState can report 'error': MapLibre counts
 				// failed tiles as complete, so renderers cannot see this otherwise.
 				// An abort is every subscriber cancelling (normal map navigation),
 				// not a failed load, so it leaves no error behind.
@@ -311,14 +311,6 @@ export const getDataState = (omUrl: string): OmDataState => {
 	if (state.dataPromise) return 'loading';
 	return state.lastError !== undefined ? 'error' : 'missing';
 };
-
-/**
- * The loaded value array of a URL's state, if any: the identity key of the
- * GPU renderer's texture cache, so hosts can tell RAM residency (values
- * present) from VRAM residency (a texture exists for these values).
- */
-export const getStateValues = (omUrl: string): Float32Array | undefined =>
-	stateOf(omUrl)?.data?.values ?? undefined;
 
 /**
  * The loaded layers a point lookup on `omUrl` samples from, finest-first, and
@@ -423,6 +415,14 @@ export const getCellFromLatLong = async (
 	const shift = lon - normalized;
 	return shift === 0 ? cell : cell?.map(([cellLon, cellLat]) => [cellLon + shift, cellLat]);
 };
+
+/**
+ * The loaded value array of a URL's state, if any: the identity key of the
+ * GPU renderer's texture cache, so hosts can tell RAM residency (values
+ * present) from VRAM residency (a texture exists for these values).
+ */
+export const getStateValues = (omUrl: string): Float32Array | undefined =>
+	stateOf(omUrl)?.data?.values ?? undefined;
 
 /** Parse the `interpolation` URL param, falling back to the default on absent or invalid values. */
 const resolveInterpolation = (value: string | null): InterpolationMethod => {
