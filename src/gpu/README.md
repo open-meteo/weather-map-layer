@@ -68,11 +68,13 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   at the globe's limb and polar convergence.
 - **Wind particle animation** (`setParticles`, particles.ts): particles
   advect through the wind field and leave fading trails. State lives in
-  ping-pong RGBA32F textures; the update pass samples u/v component textures
-  (derived from speed + direction) with the same
-  generated grid samplers as the raster, so all grid kinds and seamless
-  composites work. `fieldDownsample` advects through a box-averaged copy of
-  the components instead of the native grid (regular and projected grids).
+  ping-pong RGBA32F textures; the update pass reads the protocol's speed and
+  direction arrays as they are (the speed texture is the raster's own) and
+  turns each grid point into its east/north components before interpolating,
+  with the same generated grid samplers as the raster, so all grid kinds and
+  seamless composites work and no component copies are kept. `fieldDownsample`
+  advects through a copy averaged by component over blocks of grid cells
+  instead of the native grid (regular and projected grids).
   Trails accumulate in screen-space RGBA8 buffers; a camera
   move reprojects the history (plane homography on flat mercator, a two-pass
   warp through mercator space on the globe and over terrain), so trails

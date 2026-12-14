@@ -46,10 +46,10 @@ import type {
 import { buildArrowAnchors, buildArrowInstances } from './arrows';
 import type { ArrowAnchors, ArrowSampler, GpuArrowConfig } from './arrows';
 import { loadOmUrl } from './data';
-import { downsampleGrid, downsampleRegular } from './downsample';
+import { downsampleRegular, downsampleVectorGrid } from './downsample';
 import { computeGridUniforms } from './grid-uniforms';
 import type { GpuGridUniforms } from './grid-uniforms';
-import { ParticleSystem, ZOOM_SPEED_FROM, getCachedWindUV, windComponentsOf } from './particles';
+import { ParticleSystem, ZOOM_SPEED_FROM } from './particles';
 import type { GpuParticleConfig, ParticleFieldLayer } from './particles';
 import { WeatherGpuRenderer } from './renderer';
 import type {
@@ -557,9 +557,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			const g = gridUniforms;
 			await this.renderer.warmValueTexture(values, g.nx, g.ny, frame.stateKey);
 			if (sequence !== this.loadSequence) return null;
-			for (const extra of [getCachedWindUV(values)?.u, getCachedWindUV(values)?.v]) {
-				if (!extra) continue;
-				await this.renderer.warmValueTexture(extra, g.nx, g.ny);
+			if (directions && this.particlesReadDirections(g)) {
+				await this.renderer.warmValueTexture(directions, g.nx, g.ny);
 				if (sequence !== this.loadSequence) return null;
 			}
 		}
@@ -1326,6 +1325,17 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		this.particleCropBounds = cropBounds;
 	}
 
+	/**
+	 * Whether the flow particles read a grid's direction array as it is, so its
+	 * texture is uploaded ahead of the commit like the values. A coarsened
+	 * field (fieldDownsample) builds its own small copy instead.
+	 */
+	private particlesReadDirections(g: GpuGridUniforms): boolean {
+		if (!this.particles || this.particles.mode === 'rain') return false;
+		const factor = Math.round(this.particles.fieldDownsample ?? 1);
+		return factor <= 1 || g.gridKind === 'gaussian';
+	}
+
 	/** The particle pass's field layer for a plain frame. */
 	private plainParticleLayers(frame: PlainFrame): ParticleFieldLayer[] {
 		if (!this.particles) return [];
@@ -1335,57 +1345,64 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			// Rain streaks sample the scalar field itself (e.g. precipitation);
 			// the v slot is unused by the rain update shader.
 			const values = renderer.getValueTexture(frame.values, g.nx, g.ny, frame.stateKey);
-			return [{ gridUniforms: g, uTexture: values, vTexture: values }];
+			return [{ gridUniforms: g, valuesTexture: values }];
 		}
 		if (!frame.directions) return [];
-		const uv = windComponentsOf(frame.values, frame.directions);
-		return [this.particleFieldOf(uv, g, frame.fullOrigin)];
+		return [
+			this.particleFieldOf(frame.values, frame.directions, g, frame.fullOrigin, frame.stateKey)
+		];
 	}
 
-	/** Previous-timestep component textures while a blendable morph is in flight. */
+	/** Previous-timestep field textures while a blendable morph is in flight. */
 	private plainParticlePrev(
 		frame: PlainFrame,
 		mix: number
-	): { uTexture: WebGLTexture; vTexture: WebGLTexture } | undefined {
+	): { valuesTexture: WebGLTexture; directionsTexture: WebGLTexture } | undefined {
 		if (mix >= 1 || !this.particlePrev || !this.particles) return undefined;
 		if (this.particles.mode === 'rain') return undefined;
 		// particlePrev is only set for same-geometry commits, so the previous
 		// arrays share the current frame's texture dimensions (and downsample
 		// onto the same coarse lattice).
-		const uv = windComponentsOf(this.particlePrev.values, this.particlePrev.directions);
-		const { uTexture, vTexture } = this.particleFieldOf(uv, frame.gridUniforms, frame.fullOrigin);
-		return { uTexture, vTexture };
+		const { valuesTexture, directionsTexture } = this.particleFieldOf(
+			this.particlePrev.values,
+			this.particlePrev.directions,
+			frame.gridUniforms,
+			frame.fullOrigin
+		);
+		return { valuesTexture, directionsTexture };
 	}
 
 	/**
-	 * The wind component textures the particles advect through: the native
-	 * grid, or a box-downsampled copy when the config asks for one. Only the
-	 * rectangular lattices (regular, projected) coarsen; gaussian rows differ
-	 * in length and stay native.
+	 * The magnitude and direction textures the particles advect through: the
+	 * protocol's own arrays on the native grid (the magnitude texture is the
+	 * one the raster draws), or a box-downsampled copy when the config asks for
+	 * one. Only the rectangular lattices (regular, projected) coarsen; gaussian
+	 * rows differ in length and stay native.
 	 */
 	private particleFieldOf(
-		uv: { u: Float32Array; v: Float32Array },
+		values: Float32Array,
+		directions: Float32Array,
 		g: GpuGridUniforms,
-		fullOrigin: [number, number] | undefined
-	): ParticleFieldLayer {
+		fullOrigin: [number, number] | undefined,
+		stateKey?: string
+	): ParticleFieldLayer & { directionsTexture: WebGLTexture } {
 		const renderer = this.renderer!;
 		const factor = Math.round(this.particles?.fieldDownsample ?? 1);
 		if (factor > 1 && (g.gridKind === 'regular' || g.gridKind === 'projected')) {
-			const u = downsampleGrid(uv.u, g, factor, fullOrigin);
-			const v = downsampleGrid(uv.v, g, factor, fullOrigin);
-			if (u && v) {
-				const coarse = u.gridUniforms;
+			const ds = downsampleVectorGrid(values, directions, g, factor, fullOrigin);
+			if (ds) {
+				const coarse = ds.gridUniforms;
 				return {
 					gridUniforms: coarse,
-					uTexture: renderer.getValueTexture(u.values, coarse.nx, coarse.ny),
-					vTexture: renderer.getValueTexture(v.values, coarse.nx, coarse.ny)
+					valuesTexture: renderer.getValueTexture(ds.values, coarse.nx, coarse.ny),
+					directionsTexture: renderer.getValueTexture(ds.directions, coarse.nx, coarse.ny)
 				};
 			}
 		}
 		return {
 			gridUniforms: g,
-			uTexture: renderer.getValueTexture(uv.u, g.nx, g.ny),
-			vTexture: renderer.getValueTexture(uv.v, g.nx, g.ny)
+			valuesTexture: renderer.getValueTexture(values, g.nx, g.ny, stateKey),
+			directionsTexture: renderer.getValueTexture(directions, g.nx, g.ny)
 		};
 	}
 
@@ -1566,8 +1583,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	}
 
 	/**
-	 * The particle pass's component layers for a seamless composite: the same
-	 * finest-first stack as the raster draw, sampled on the wind components.
+	 * The particle pass's field layers for a seamless composite: the same
+	 * finest-first stack as the raster draw, sampled as vectors.
 	 * All drawn sub-layers must carry directions, or the composite would fall
 	 * through missing layers differently than the raster.
 	 */
@@ -1578,13 +1595,16 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	): ParticleFieldLayer[] {
 		if (!this.particles || drawn.length === 0) return [];
 		if (drawn.some((data) => !data.data.directions)) return [];
-		return drawn.map((data, i) => {
-			const uv = windComponentsOf(data.values, data.data.directions!);
-			return {
-				...this.particleFieldOf(uv, data.gridUniforms, data.fullOrigin),
-				reveal: drawLayers[i].reveal
-			};
-		});
+		return drawn.map((data, i) => ({
+			...this.particleFieldOf(
+				data.values,
+				data.data.directions!,
+				data.gridUniforms,
+				data.fullOrigin,
+				data.stateKey
+			),
+			reveal: drawLayers[i].reveal
+		}));
 	}
 
 	/**
@@ -1778,7 +1798,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private drawParticlePass(
 		projection: GpuDrawOptions['projection'],
 		layers: ParticleFieldLayer[],
-		prev: { uTexture: WebGLTexture; vTexture: WebGLTexture } | undefined,
+		prev: { valuesTexture: WebGLTexture; directionsTexture: WebGLTexture } | undefined,
 		mix: number,
 		opacity: number,
 		clipBounds: Bounds | undefined,
@@ -1932,9 +1952,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (this.renderer) {
 				const g = data.gridUniforms;
 				await this.renderer.warmValueTexture(data.values, g.nx, g.ny, data.stateKey);
-				const uv = getCachedWindUV(data.values);
-				for (const extra of [uv?.u, uv?.v]) {
-					if (extra) await this.renderer.warmValueTexture(extra, g.nx, g.ny);
+				const directions = data.data.directions;
+				if (directions && this.particlesReadDirections(g)) {
+					await this.renderer.warmValueTexture(directions, g.nx, g.ny);
 				}
 			}
 			if (this.seamless !== frame && this.pendingSeamless !== frame) return;

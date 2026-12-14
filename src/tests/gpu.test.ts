@@ -1,8 +1,8 @@
 import { buildArrowAnchors } from '../gpu/arrows';
 import { LUT_SIZE, buildColorLut } from '../gpu/color-lut';
-import { downsampleGrid, downsampleRegular } from '../gpu/downsample';
+import { downsampleRegular, downsampleVectorGrid } from '../gpu/downsample';
 import { computeGridUniforms } from '../gpu/grid-uniforms';
-import { updateFragmentSource, windComponentsOf } from '../gpu/particles';
+import { updateFragmentSource } from '../gpu/particles';
 import { valueTextureLayout } from '../gpu/renderer';
 import { fragmentSource, vertexSource } from '../gpu/shader-source';
 import type { FragmentShaderSpec } from '../gpu/shader-source';
@@ -122,16 +122,18 @@ describe('gpu wind particles', () => {
 			{ layers: [{ gridKind: 'regular' }], interpolation: 'linear' },
 			false
 		);
-		expect(still).toContain('blendedValue(lat, lon, u_u0)');
-		expect(still).toContain('blendedValue(lat, lon, u_v0)');
-		expect(still).not.toContain('u_uPrev0');
+		// The field is read as the protocol stores it: magnitude + direction
+		expect(still).toContain('blendedVector(lat, lon, u_values0, u_directions0)');
+		expect(still).toContain('uniform sampler2D u_directions0;');
+		expect(still).toContain('componentsOf(readValue(magnitude, m, c.x, c.y)');
+		expect(still).not.toContain('u_valuesPrev0');
 
 		const temporal = updateFragmentSource(
 			{ layers: [{ gridKind: 'regular' }], interpolation: 'linear' },
 			true
 		);
-		expect(temporal).toContain('uniform sampler2D u_uPrev0;');
-		expect(temporal).toContain('u = mix(uPrev, u, u_mix);');
+		expect(temporal).toContain('uniform sampler2D u_directionsPrev0;');
+		expect(temporal).toContain('flow = mix(flowPrev, flow, u_mix);');
 	});
 
 	it('assembles a seamless multi-layer particle update shader', () => {
@@ -146,8 +148,12 @@ describe('gpu wind particles', () => {
 			},
 			false
 		);
-		expect(source).toContain('blendedValue(lat, lon, u_u0, u_u1, u_u2)');
-		expect(source).toContain('blendedValue(lat, lon, u_v0, u_v1, u_v2)');
+		expect(source).toContain(
+			'blendedVector(lat, lon, u_values0, u_directions0, u_values1, u_directions1, u_values2, u_directions2)'
+		);
+		// each grid kind gets its own vector sampler
+		expect(source).toContain('vec2 interpLinearVector(');
+		expect(source).toContain('vec2 gaussSampleLinearVector(');
 	});
 
 	it('assembles the rain-mode update shader (single scalar field)', () => {
@@ -157,24 +163,27 @@ describe('gpu wind particles', () => {
 			'rain'
 		);
 		expect(source).toContain('uniform float u_rainRef');
-		expect(source).toContain('blendedValue(lat, lon, u_u0)');
-		expect(source).not.toContain('u_v0');
+		expect(source).toContain('blendedValue(lat, lon, u_values0)');
+		expect(source).not.toContain('u_directions0');
+		expect(source).not.toContain('blendedVector');
 	});
 
-	it('derives eastward/northward flow components from speed + direction', () => {
-		const values = new Float32Array([10, 5, NaN, 4]);
-		// direction = where the wind comes FROM: 0° is a northerly (flows south).
-		const directions = new Float32Array([0, 270, 90, NaN]);
-		const { u, v } = windComponentsOf(values, directions);
-		expect(u[0]).toBeCloseTo(0, 5);
-		expect(v[0]).toBeCloseTo(-10, 5);
-		// A westerly flows east: +u, no v.
-		expect(u[1]).toBeCloseTo(5, 5);
-		expect(v[1]).toBeCloseTo(0, 5);
-		expect(u[2]).toBeNaN();
-		expect(v[3]).toBeNaN();
-		// Cached per source-array identity.
-		expect(windComponentsOf(values, directions).u).toBe(u);
+	it('declares every sampler once', () => {
+		for (const mode of ['flow', 'rain'] as const) {
+			const source = updateFragmentSource(
+				{ layers: [{ gridKind: 'regular' }], interpolation: 'linear' },
+				mode === 'flow',
+				mode
+			);
+			const samplers = source.match(/uniform sampler2D \w+;/g) ?? [];
+			expect(new Set(samplers).size).toBe(samplers.length);
+		}
+	});
+
+	it('leaves the raster shader free of the vector samplers', () => {
+		const raster = fragmentSource({ layers: [{ gridKind: 'gaussian' }], interpolation: 'linear' });
+		expect(raster).not.toContain('componentsOf');
+		expect(raster).not.toContain('blendedVector');
 	});
 });
 
@@ -372,6 +381,36 @@ describe('gpu contour downsampling', () => {
 });
 
 describe('gpu particle field downsampling', () => {
+	it('averages a vector field by component and keeps it as magnitude + direction', () => {
+		const grid: GridData = { type: 'regular', nx: 4, ny: 4, lonMin: 0, latMin: 0, dx: 1, dy: 1 };
+		const g = computeGridUniforms(grid, null);
+		const values = new Float32Array(16).fill(10);
+		// prettier-ignore
+		const directions = new Float32Array([
+			350,  10,   90, 270,
+			 10, 350,  270,  90,
+			180, 180,  NaN, NaN,
+			180, NaN,  NaN, NaN
+		]);
+		const ds = downsampleVectorGrid(values, directions, g, 2);
+		expect(ds).toBeDefined();
+		// Either side of north averages to north, not to the 180 a mean of the
+		// angles would give, and loses the part of the speed that cancels
+		expect(ds!.values[0]).toBeCloseTo(10 * Math.cos((10 * Math.PI) / 180), 4);
+		expect(Math.min(ds!.directions[0], 360 - ds!.directions[0])).toBeCloseTo(0, 3);
+		// Opposing flows cancel
+		expect(ds!.values[1]).toBeCloseTo(0, 4);
+		// Missing points are left out of the mean; a block without any stays missing
+		expect(ds!.values[2]).toBeCloseTo(10, 4);
+		expect(ds!.directions[2]).toBeCloseTo(180, 3);
+		expect(ds!.values[3]).toBeNaN();
+		expect(ds!.directions[3]).toBeNaN();
+
+		// The same copy every frame, so its textures are reused
+		expect(downsampleVectorGrid(values, directions, g, 2)!.directions).toBe(ds!.directions);
+		expect(downsampleVectorGrid(values, directions, g, 8)).toBeUndefined();
+	});
+
 	it('builds the coarse lattice on the same axes, anchored to the uncropped grid', () => {
 		const grid: GridData = {
 			type: 'regular',
@@ -387,11 +426,12 @@ describe('gpu particle field downsampling', () => {
 			{ start: 10, end: 40 },
 			{ start: 21, end: 81 }
 		]);
-		// a field equal to the crop's column index
+		// a southerly whose speed equals the crop's column index
 		const values = new Float32Array(g.nx * g.ny);
 		for (let i = 0; i < values.length; i++) values[i] = i % g.nx;
+		const directions = new Float32Array(values.length).fill(180);
 
-		const ds = downsampleGrid(values, g, 4, [full.originX, full.originY]);
+		const ds = downsampleVectorGrid(values, directions, g, 4, [full.originX, full.originY]);
 		expect(ds).toBeDefined();
 		// blocks start at full-grid column 24 / row 12: 3 and 2 cells into the crop
 		expect(ds!.gridUniforms.nx).toBe(Math.floor((60 - 3) / 4));
@@ -403,10 +443,10 @@ describe('gpu particle field downsampling', () => {
 		expect(ds!.gridUniforms.dx).toBe(2);
 		expect(ds!.gridUniforms.dy).toBe(2);
 		expect(ds!.gridUniforms.lonWrap).toBe(false);
-		// the same copy every frame, so its texture is reused
-		expect(downsampleGrid(values, g, 4, [full.originX, full.originY])!.values).toBe(ds!.values);
 		// a crop too small to coarsen
-		expect(downsampleGrid(values, g, 32, [full.originX, full.originY])).toBeUndefined();
+		expect(
+			downsampleVectorGrid(values, directions, g, 32, [full.originX, full.originY])
+		).toBeUndefined();
 	});
 
 	it('keeps the double-width seam only where the blocks leave two steps of the circle', () => {
@@ -422,7 +462,8 @@ describe('gpu particle field downsampling', () => {
 		// stored one point short of the seam (ICON-style): the gap stays two steps
 		const short = computeGridUniforms(wrapGrid(179), null);
 		expect(short.wrapLastCellDouble).toBe(true);
-		const shortDs = downsampleGrid(new Float32Array(179 * 10), short, 4);
+		const calm = new Float32Array(180 * 10);
+		const shortDs = downsampleVectorGrid(calm.subarray(0, 179 * 10), calm, short, 4);
 		expect(shortDs!.gridUniforms.nx).toBe(44);
 		expect(shortDs!.gridUniforms.originX).toBe(-177);
 		expect(shortDs!.gridUniforms.lonWrap).toBe(true);
@@ -431,7 +472,7 @@ describe('gpu particle field downsampling', () => {
 		// a full circle (GFS-style): the coarse seam is a single step
 		const circle = computeGridUniforms(wrapGrid(180), null);
 		expect(circle.wrapLastCellDouble).toBe(false);
-		const circleDs = downsampleGrid(new Float32Array(180 * 10), circle, 4);
+		const circleDs = downsampleVectorGrid(calm, calm, circle, 4);
 		expect(circleDs!.gridUniforms.nx).toBe(45);
 		expect(circleDs!.gridUniforms.lonWrap).toBe(true);
 		expect(circleDs!.gridUniforms.wrapLastCellDouble).toBe(false);

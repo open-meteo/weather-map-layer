@@ -223,25 +223,85 @@ float monotoneHermite(float t, float p0, float p1, float p2, float p3) {
 }
 `;
 
-// Interpolators over a rectangular (regular/projected) grid.
-const RECT_INTERPOLATORS = `
-float interpLinear(sampler2D tex, GridMeta m, Cell c) {
+/**
+ * What a linear sampler reads at a grid point and how it blends the four: a
+ * scalar, or the east/north components of a magnitude + direction pair. One
+ * template writes both flavours, so the vector samplers of the particle pass
+ * cannot drift from the scalar ones the raster draws with.
+ */
+interface LinearFlavour {
+	type: 'float' | 'vec2';
+	suffix: '' | 'Vector';
+	samplers: string;
+	missing: string;
+	blend: string;
+	rectRead: (x: string, y: string) => string;
+	gaussRead: (index: string) => string;
+}
+
+const SCALAR_LINEAR: LinearFlavour = {
+	type: 'float',
+	suffix: '',
+	samplers: 'sampler2D tex',
+	missing: 'MISSING',
+	blend: 'bilinearNaNAware',
+	rectRead: (x, y) => `readValue(tex, m, ${x}, ${y})`,
+	gaussRead: (index) => `gaussRead(tex, g, ${index})`
+};
+
+const VECTOR_LINEAR: LinearFlavour = {
+	type: 'vec2',
+	suffix: 'Vector',
+	samplers: 'sampler2D magnitude, sampler2D direction',
+	missing: 'vec2(MISSING)',
+	blend: 'bilinearVector',
+	rectRead: (x, y) =>
+		`componentsOf(readValue(magnitude, m, ${x}, ${y}), readValue(direction, m, ${x}, ${y}))`,
+	gaussRead: (index) =>
+		`componentsOf(gaussRead(magnitude, g, ${index}), gaussRead(direction, g, ${index}))`
+};
+
+// The protocol stores every vector field as magnitude + direction, and an
+// angle cannot be interpolated across 0/360, so each grid point is turned
+// into its components before the four are blended.
+const VECTOR_HELPERS = `
+// East/north components from a magnitude and the direction the flow comes
+// from, in degrees: the flow bearing is that direction turned by 180.
+vec2 componentsOf(float magnitude, float direction) {
+	if (isMissing(magnitude) || isMissing(direction)) return vec2(MISSING);
+	float bearing = radians(direction + 180.0);
+	return magnitude * vec2(sin(bearing), cos(bearing));
+}
+
+vec2 bilinearVector(vec2 p0, vec2 p1, vec2 p2, vec2 p3, float xfL, float xfU, float yf) {
+	return vec2(
+		bilinearNaNAware(p0.x, p1.x, p2.x, p3.x, xfL, xfU, yf),
+		bilinearNaNAware(p0.y, p1.y, p2.y, p3.y, xfL, xfU, yf)
+	);
+}
+`;
+
+const rectLinear = (f: LinearFlavour): string => `
+${f.type} interpLinear${f.suffix}(${f.samplers}, GridMeta m, Cell c) {
 	int x1;
 	if (m.lonWrap) {
 		x1 = (c.x + 1) % m.n.x;
 	} else {
 		x1 = c.x + 1;
-		if (x1 >= m.n.x) return MISSING; // right border
+		if (x1 >= m.n.x) return ${f.missing}; // right border
 	}
-	if (c.y + 1 >= m.n.y) return MISSING; // bottom border
+	if (c.y + 1 >= m.n.y) return ${f.missing}; // bottom border
 
-	float p0 = readValue(tex, m, c.x, c.y);
-	float p1 = readValue(tex, m, x1, c.y);
-	float p2 = readValue(tex, m, c.x, c.y + 1);
-	float p3 = readValue(tex, m, x1, c.y + 1);
-	return bilinearNaNAware(p0, p1, p2, p3, c.xf, c.xf, c.yf);
+	${f.type} p0 = ${f.rectRead('c.x', 'c.y')};
+	${f.type} p1 = ${f.rectRead('x1', 'c.y')};
+	${f.type} p2 = ${f.rectRead('c.x', 'c.y + 1')};
+	${f.type} p3 = ${f.rectRead('x1', 'c.y + 1')};
+	return ${f.blend}(p0, p1, p2, p3, c.xf, c.xf, c.yf);
 }
+`;
 
+// Interpolators over a rectangular (regular/projected) grid.
+const RECT_INTERPOLATORS = `${rectLinear(SCALAR_LINEAR)}
 float interpNearest(sampler2D tex, GridMeta m, Cell c) {
 	int xi = c.xf >= 0.5 ? c.x + 1 : c.x;
 	int yi = c.yf >= 0.5 ? min(c.y + 1, m.n.y - 1) : c.y;
@@ -358,8 +418,10 @@ float gaussRead(sampler2D tex, ivec4 g, int idx) {
 int modInt(int a, int b) {
 	return a - b * int(floor(float(a) / float(b)));
 }
+`;
 
-float gaussSampleLinear(sampler2D tex, ivec4 g, float lat, float lon) {
+const gaussLinear = (f: LinearFlavour): string => `
+${f.type} gaussSampleLinear${f.suffix}(${f.samplers}, ivec4 g, float lat, float lon) {
 	int L = g.x;
 	int rows = 2 * L;
 	float dy = 180.0 / (float(rows) + 0.5);
@@ -379,14 +441,16 @@ float gaussSampleLinear(sampler2D tex, ivec4 g, float lat, float lon) {
 	float xfL = mod(lon / dxL, 1.0);
 	float xfU = mod(lon / dxU, 1.0);
 
-	float p0 = gaussRead(tex, g, iL + xL0);
-	float p1 = gaussRead(tex, g, iL + (xL0 + 1) % nxL);
-	float p2 = gaussRead(tex, g, iU + xU0);
-	float p3 = gaussRead(tex, g, iU + (xU0 + 1) % nxU);
+	${f.type} p0 = ${f.gaussRead('iL + xL0')};
+	${f.type} p1 = ${f.gaussRead('iL + (xL0 + 1) % nxL')};
+	${f.type} p2 = ${f.gaussRead('iU + xU0')};
+	${f.type} p3 = ${f.gaussRead('iU + (xU0 + 1) % nxU')};
 	// Rows differ in longitude points, so the cell is a trapezoid.
-	return bilinearNaNAware(p0, p1, p2, p3, xfL, xfU, yf);
+	return ${f.blend}(p0, p1, p2, p3, xfL, xfU, yf);
 }
+`;
 
+const GAUSSIAN_SAMPLERS = `${gaussLinear(SCALAR_LINEAR)}
 float gaussSampleNearest(sampler2D tex, ivec4 g, float lat, float lon) {
 	int L = g.x;
 	int rows = 2 * L;
@@ -537,7 +601,8 @@ export const layerUniformNames = (
 const generateLayer = (
 	i: number,
 	layer: LayerShaderSpec,
-	interpolation: InterpolationMethod
+	interpolation: InterpolationMethod,
+	vector: boolean
 ): string => {
 	const u = layerUniformNames(i);
 	const parts: string[] = [];
@@ -557,6 +622,12 @@ const generateLayer = (
 float sampleValue${i}(sampler2D tex, float lat, float lon) {
 	return ${sampleCall};
 }`);
+		if (vector) {
+			parts.push(`
+vec2 sampleVector${i}(sampler2D magnitude, sampler2D direction, float lat, float lon) {
+	return gaussSampleLinearVector(magnitude, direction, ${u.gauss}, lat, lon);
+}`);
+		}
 	} else {
 		parts.push(`uniform ivec2 ${u.n};`);
 		parts.push(`uniform vec2 ${u.origin};`);
@@ -645,6 +716,14 @@ float sampleValue${i}(sampler2D tex, float lat, float lon) {
 	if (!c.ok) return MISSING;
 	return ${INTERP_FN_NAMES[interpolation]}(tex, meta${i}(), c);
 }`);
+		if (vector) {
+			parts.push(`
+vec2 sampleVector${i}(sampler2D magnitude, sampler2D direction, float lat, float lon) {
+	Cell c = locate${i}(lat, lon);
+	if (!c.ok) return vec2(MISSING);
+	return interpLinearVector(magnitude, direction, meta${i}(), c);
+}`);
+		}
 	}
 
 	return parts.join('\n');
@@ -656,6 +735,12 @@ float sampleValue${i}(sampler2D tex, float lat, float lon) {
 export interface SamplingShaderSpec {
 	layers: LayerShaderSpec[];
 	interpolation: InterpolationMethod;
+	/**
+	 * Also emit `blendedVector`: the same composite over magnitude + direction
+	 * texture pairs, returned as east/north components. Always linear, whatever
+	 * `interpolation` the scalar samplers use.
+	 */
+	vector?: boolean;
 }
 
 /**
@@ -673,15 +758,23 @@ export const samplingSource = (spec: SamplingShaderSpec): string => {
 
 	const parts: string[] = [COMMON, BILINEAR_NAN_AWARE, SPLINES];
 
-	if (layers.some((l) => l.gridKind !== 'gaussian')) {
+	const vector = spec.vector === true;
+	const rect = layers.some((l) => l.gridKind !== 'gaussian');
+	const gaussian = layers.some((l) => l.gridKind === 'gaussian');
+	if (rect) {
 		parts.push(RECT_INTERPOLATORS);
 	}
-	if (layers.some((l) => l.gridKind === 'gaussian')) {
-		parts.push(GAUSSIAN_HELPERS);
+	if (gaussian) {
+		parts.push(GAUSSIAN_HELPERS + GAUSSIAN_SAMPLERS);
+	}
+	if (vector) {
+		parts.push(VECTOR_HELPERS);
+		if (rect) parts.push(rectLinear(VECTOR_LINEAR));
+		if (gaussian) parts.push(gaussLinear(VECTOR_LINEAR));
 	}
 
 	for (let i = 0; i < layers.length; i++) {
-		parts.push(generateLayer(i, layers[i], spec.interpolation));
+		parts.push(generateLayer(i, layers[i], spec.interpolation, vector));
 	}
 
 	// Bottom-up unroll of the layer composite: the coarsest layer seeds the
@@ -713,6 +806,28 @@ float blendedValue(float lat, float lon${texParams}) {
 ${blendLines.join('\n')}
 	return value;
 }`);
+
+	if (vector) {
+		const vectorParams = layers
+			.map((_, i) => `, sampler2D magnitude${i}, sampler2D direction${i}`)
+			.join('');
+		const vectorLines: string[] = [];
+		for (let i = layers.length - 1; i >= 0; i--) {
+			const weight = i === layers.length - 1 ? '1.0' : `u_reveal${i}`;
+			vectorLines.push(`	{
+		vec2 v = sampleVector${i}(magnitude${i}, direction${i}, lat, lon);
+		if (!isMissing(v.x)) {
+			value = isMissing(value.x) ? v : mix(value, v, ${weight});
+		}
+	}`);
+		}
+		parts.push(`
+vec2 blendedVector(float lat, float lon${vectorParams}) {
+	vec2 value = vec2(MISSING);
+${vectorLines.join('\n')}
+	return value;
+}`);
+	}
 
 	return parts.join('\n');
 };

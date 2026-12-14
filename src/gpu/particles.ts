@@ -26,12 +26,10 @@
  *   the globe and over terrain); the particle positions are geographic, so
  *   the flow itself continues unaffected.
  *
- * The wind *components* (u east, v north) are derived on the CPU from the
- * protocol's speed + direction arrays, cached per source array identity and
- * uploaded through the renderer's budgeted value-texture cache.
+ * The update pass reads the protocol's own speed + direction arrays (as two
+ * value textures) and turns each grid point into its components (u east, v
+ * north) before interpolating, so no component copies exist on the CPU.
  */
-import { deriveWindComponents } from '../utils/wind-components';
-
 import type { GpuGridUniforms } from './grid-uniforms';
 import { FULLSCREEN_VERTEX, buildProgram, uploadProjectionUniforms, variantKey } from './program';
 import type { ProgramInfo } from './program';
@@ -105,7 +103,7 @@ export interface GpuParticleConfig {
 	calmThinning?: number;
 	/**
 	 * Flow mode: advect through a box-downsampled copy of the vector field,
-	 * the u/v components averaged over factor×factor grid cells (an integer;
+	 * its components averaged over factor×factor grid cells (an integer;
 	 * 1 = the native grid). Regular and projected grids only: reduced
 	 * gaussian rows differ in length and stay native, as does a crop too
 	 * small to coarsen. @default 1
@@ -116,9 +114,10 @@ export interface GpuParticleConfig {
 /** One wind-field layer of the update pass (seamless composites pass several). */
 export interface ParticleFieldLayer {
 	gridUniforms: GpuGridUniforms;
-	/** Eastward / northward wind component textures (m/s, R32F). */
-	uTexture: WebGLTexture;
-	vTexture: WebGLTexture;
+	/** Magnitude of the field (R32F): the speed, or the scalar rain mode follows. */
+	valuesTexture: WebGLTexture;
+	/** Direction the flow comes from, in degrees (R32F); rain mode has none. */
+	directionsTexture?: WebGLTexture;
 	/** Reveal factor 0..1 of the raster pass (sub-layer zoom morph), so the
 	 *  particles advect through the same composite the raster shows. */
 	reveal?: number;
@@ -127,8 +126,8 @@ export interface ParticleFieldLayer {
 interface ParticleRenderOptions {
 	/** Finest-first, like the raster draw; a plain domain passes exactly one. */
 	layers: ParticleFieldLayer[];
-	/** Previous-timestep components of a single-layer field, mixed by `mix`. */
-	prev?: { uTexture: WebGLTexture; vTexture: WebGLTexture };
+	/** Previous-timestep textures of a single-layer field, mixed by `mix`. */
+	prev?: { valuesTexture: WebGLTexture; directionsTexture: WebGLTexture };
 	/** Temporal blend factor: 0 = previous, 1 = current. */
 	mix: number;
 	projection: NonNullable<GpuDrawOptions['projection']>;
@@ -189,31 +188,6 @@ interface ParticleRenderOptions {
 	 */
 	screenSpawn?: { groundMap?: WebGLTexture };
 }
-
-// ─── CPU wind components ─────────────────────────────────────────────────────
-
-const windUVCache = new WeakMap<Float32Array, { u: Float32Array; v: Float32Array }>();
-
-/**
- * Eastward/northward components from the protocol's speed + direction arrays
- * (see deriveWindComponents). Cached per values-array identity, like the
- * renderer's texture cache; a miss runs the trig loop over the whole grid.
- */
-export const windComponentsOf = (
-	values: Float32Array,
-	directions: Float32Array
-): { u: Float32Array; v: Float32Array } => {
-	const cached = windUVCache.get(values);
-	if (cached) return cached;
-	const result = deriveWindComponents(values, directions);
-	windUVCache.set(values, result);
-	return result;
-};
-
-/** The cached components, without computing them on a miss. */
-export const getCachedWindUV = (
-	values: Float32Array
-): { u: Float32Array; v: Float32Array } | undefined => windUVCache.get(values);
 
 // ─── Shaders ─────────────────────────────────────────────────────────────────
 
@@ -385,21 +359,18 @@ export const updateFragmentSource = (
 	mode: 'flow' | 'rain' = 'flow'
 ): string => {
 	const layers = spec.layers;
+	// The sampling source declares each layer's u_values sampler itself: the
+	// magnitude here, or the scalar field of rain mode. Flow adds the directions.
 	const decls =
-		mode === 'rain'
-			? 'uniform sampler2D u_u0;'
-			: layers.map((_, i) => `uniform sampler2D u_u${i};\nuniform sampler2D u_v${i};`).join('\n');
-	const uArgs = layers.map((_, i) => `, u_u${i}`).join('');
-	const vArgs = layers.map((_, i) => `, u_v${i}`).join('');
+		mode === 'rain' ? '' : layers.map((_, i) => `uniform sampler2D u_directions${i};`).join('\n');
+	const fieldArgs = layers.map((_, i) => `, u_values${i}, u_directions${i}`).join('');
 
 	const temporalChunk = temporal
 		? `
 	if (u_mix < 1.0) {
-		float uPrev = blendedValue(lat, lon, u_uPrev0);
-		float vPrev = blendedValue(lat, lon, u_vPrev0);
-		if (!isMissing(u) && !isMissing(v) && !isMissing(uPrev) && !isMissing(vPrev)) {
-			u = mix(uPrev, u, u_mix);
-			v = mix(vPrev, v, u_mix);
+		vec2 flowPrev = blendedVector(lat, lon, u_valuesPrev0, u_directionsPrev0);
+		if (!isMissing(flow.x) && !isMissing(flowPrev.x)) {
+			flow = mix(flowPrev, flow, u_mix);
 		}
 	}`
 		: '';
@@ -411,15 +382,16 @@ export const updateFragmentSource = (
 		mode === 'rain'
 			? `
 	// Streak alpha follows the field at the particle (precipitation intensity).
-	float fieldValue = blendedValue(lat, lon, u_u0);
+	float fieldValue = blendedValue(lat, lon, u_values0);
 	float w = isMissing(fieldValue) ? 0.0 : clamp(fieldValue / u_rainRef, 0.0, 1.0);
 	bool missing = false;
 	pos.y += u_speedMerc;`
 			: `
-	float u = blendedValue(lat, lon${uArgs});
-	float v = blendedValue(lat, lon${vArgs});${temporalChunk}
+	vec2 flow = blendedVector(lat, lon${fieldArgs});${temporalChunk}
+	float u = flow.x;
+	float v = flow.y;
 
-	bool missing = isMissing(u) || isMissing(v);
+	bool missing = isMissing(u);
 	float w = s.w;
 	if (!missing) {
 		// +u is east (+x); +v is north, which decreases mercator y. The globe
@@ -443,9 +415,9 @@ export const updateFragmentSource = (
 precision highp float;
 precision highp int;
 precision highp sampler2D;
-${samplingSource(spec)}
+${samplingSource({ ...spec, vector: mode !== 'rain' })}
 ${decls}
-${temporal ? 'uniform sampler2D u_uPrev0;\nuniform sampler2D u_vPrev0;\nuniform float u_mix;' : ''}
+${temporal ? 'uniform sampler2D u_valuesPrev0;\nuniform sampler2D u_directionsPrev0;\nuniform float u_mix;' : ''}
 ${mode === 'rain' ? 'uniform float u_rainRef; // field value at full streak alpha' : '// (calm magnitude threshold, aging factor below it); x <= 0 disables\nuniform vec2 u_calm;'}
 
 uniform sampler2D u_state;
@@ -1255,14 +1227,14 @@ ${body}`;
 		bindTexture('u_state', state.textures[state.head]);
 		for (let i = 0; i < opts.layers.length; i++) {
 			const layer = opts.layers[i];
-			bindTexture(`u_u${i}`, layer.uTexture);
-			// Rain mode samples one scalar field; there is no v component.
-			if (mode !== 'rain') bindTexture(`u_v${i}`, layer.vTexture);
+			bindTexture(`u_values${i}`, layer.valuesTexture);
+			// Rain mode samples one scalar field; it has no direction.
+			if (mode !== 'rain') bindTexture(`u_directions${i}`, layer.directionsTexture!);
 			uploadGridLayerUniforms(gl, u, i, layer);
 		}
 		if (temporal && opts.prev) {
-			bindTexture('u_uPrev0', opts.prev.uTexture);
-			bindTexture('u_vPrev0', opts.prev.vTexture);
+			bindTexture('u_valuesPrev0', opts.prev.valuesTexture);
+			bindTexture('u_directionsPrev0', opts.prev.directionsTexture);
 			gl.uniform1f(u('u_mix'), opts.mix);
 		}
 		if (mode === 'rain') {
