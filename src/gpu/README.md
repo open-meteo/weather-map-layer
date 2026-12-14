@@ -54,13 +54,6 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   viewport/lead-time gates as the CPU handler; a sub-layer joining or leaving
   the drawn set ramps in with a reveal morph out of (or back into) the
   coarser field instead of popping.
-- **Advected temporal blend** (`setAdvection`, single-layer regular grids):
-  during a timestep morph the scalar field is sampled upstream of the
-  previous and downstream of the next frame along a displacement field, so
-  precipitation/cloud features drift instead of cross-fading in place. The
-  displacement comes from the configured wind variables (loaded as sibling
-  variables through the shared state, scaled by the timestep interval and a
-  steering factor). Seamless composites keep the plain blend.
 - **Wind arrows** (`setArrows`, arrows.ts): a hybrid pass in the same layer.
   The CPU samples speed/direction at a sparse map-fixed lattice with the tile
   worker's samplers (incl. the seamless vector blend), the GPU draws one

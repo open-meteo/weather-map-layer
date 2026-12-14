@@ -106,20 +106,6 @@ export interface WeatherGpuLayerOptions {
 	onFatalError?: (error: Error) => void;
 }
 
-/** One candidate wind for the advected temporal blend (see setAdvection). */
-export interface GpuAdvectionSource {
-	/** u-component variable name; the v sibling derives via the protocol rules. */
-	variable: string;
-	/**
-	 * Multiplier on the advection displacement. Precipitation cells move with
-	 * the steering-level flow (~700 hPa); a surface-wind fallback
-	 * underestimates that, the two blended copies misalign, and the visual
-	 * peak see-saws around high-value cores while the envelope translates
-	 * smoothly. ~1.7 roughly compensates for 10 m winds. @default 1
-	 */
-	speedFactor?: number;
-}
-
 interface RenderStyle {
 	interpolation: InterpolationMethod;
 	colorScale: RenderableColorScale;
@@ -135,13 +121,6 @@ interface PlainFrame extends RenderStyle {
 	values: Float32Array;
 	/** Wind directions of the data, for the particle pass's u/v derivation. */
 	directions?: Float32Array;
-	/** Wind components for the advected temporal blend (setAdvection). */
-	advU?: Float32Array;
-	advV?: Float32Array;
-	/** Displacement multiplier of the advection wind that loaded (steering factor). */
-	advectFactor?: number;
-	/** Valid time parsed from the URL, for the advection displacement scale. */
-	timeMs?: number;
 	gridUniforms: GpuGridUniforms;
 	/** Identity of the grid geometry; temporal blending requires equal signatures. */
 	gridSignature: string;
@@ -315,12 +294,6 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private arrows: GpuArrowConfig | undefined;
 	private contours: GpuContourStyle | undefined;
 	private particles: GpuParticleConfig | undefined;
-	/** Wind candidates powering the advected temporal blend, tried in order. */
-	private advectSources: GpuAdvectionSource[] = [];
-	/** `domain|variable` advection candidates that failed, skipped from then on. */
-	private advectUnavailable = new Set<string>();
-	/** Valid time of the frame the current blend morphs from. */
-	private previousTimeMs: number | undefined;
 	private particleSystem: ParticleSystem | undefined;
 	/** Composites the map's terrain tiles into the elevation map (3D terrain). */
 	private elevationBuilder: TerrainElevationBuilder | undefined;
@@ -556,45 +529,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			});
 		}
 
-		// Advected blend: the scalar field is sampled upstream/downstream along
-		// a steering wind so features drift instead of cross-fading in place.
-		// Candidates are tried in order; the first that loads for this domain
-		// wins.
-		let advU: Float32Array | undefined;
-		let advV: Float32Array | undefined;
-		let advectFactor: number | undefined;
-		const timeMs = WeatherGpuLayer.timeOf(url);
-		for (const source of this.advectSources) {
-			const unavailableKey = `${loaded.domain.value}|${source.variable}`;
-			if (this.advectUnavailable.has(unavailableKey)) continue;
-			try {
-				const windUrl = url.replace(/([?&])variable=[^&]*/, `$1variable=${source.variable}`);
-				const wind = await loadOmUrl(windUrl, this.settings, signal);
-				if (sequence !== this.loadSequence) return null;
-				if (wind.data.values && wind.data.directions) {
-					const windUniforms = computeGridUniforms(wind.domain.grid, wind.ranges);
-					if (windUniforms.nx === gridUniforms.nx && windUniforms.ny === gridUniforms.ny) {
-						const uv = windComponentsOf(wind.data.values, wind.data.directions);
-						advU = uv.u;
-						advV = uv.v;
-						advectFactor = source.speedFactor;
-						break;
-					}
-				}
-				this.advectUnavailable.add(unavailableKey);
-			} catch (error) {
-				if (isAbortError(error)) throw error;
-				this.advectUnavailable.add(unavailableKey);
-			}
-		}
-
 		const frame: PlainFrame = {
 			values,
 			directions,
-			advU,
-			advV,
-			advectFactor,
-			timeMs,
 			gridUniforms,
 			gridSignature,
 			interpolation: renderOptions.interpolation,
@@ -620,7 +557,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			const g = gridUniforms;
 			await this.renderer.warmValueTexture(values, g.nx, g.ny, frame.stateKey);
 			if (sequence !== this.loadSequence) return null;
-			for (const extra of [advU, advV, getCachedWindUV(values)?.u, getCachedWindUV(values)?.v]) {
+			for (const extra of [getCachedWindUV(values)?.u, getCachedWindUV(values)?.v]) {
 				if (!extra) continue;
 				await this.renderer.warmValueTexture(extra, g.nx, g.ny);
 				if (sequence !== this.loadSequence) return null;
@@ -687,7 +624,6 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				this.particlePrev = this.current.directions
 					? { values: this.current.values, directions: this.current.directions }
 					: undefined;
-				this.previousTimeMs = this.current.timeMs;
 				this.fadeStart = performance.now();
 			} else if (this.current && this.fadeMs > 0 && recropped) {
 				this.particlePrev = undefined;
@@ -699,7 +635,6 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 					// Morph from the shown field re-resolved on the new geometry.
 					this.previous = { values: recropped, gridUniforms: frame.gridUniforms };
 					this.arrowPrevSampler = this.current.sampler;
-					this.previousTimeMs = this.current.timeMs;
 					this.fadeStart = performance.now();
 				}
 			} else {
@@ -725,13 +660,6 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		if (gridUniforms.gridKind === 'gaussian') return undefined;
 		const full = computeGridUniforms(grid, null);
 		return [full.originX, full.originY];
-	}
-
-	/** Valid time parsed from the om URL's file segment (UTC ms), if present. */
-	private static timeOf(url: string): number | undefined {
-		const m = url.match(/(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})\.om/);
-		if (!m) return undefined;
-		return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
 	}
 
 	/** Blend-compatibility identity: grid geometry plus variable and domain. */
@@ -823,20 +751,6 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		this.arrows = config;
 		this.arrowGeneration++;
 		this.map?.triggerRepaint();
-	}
-
-	/**
-	 * Configure (or remove) the advected temporal blend: while a timestep
-	 * morph is in flight, the scalar field (precipitation, cloud cover, …) is
-	 * sampled upstream/downstream of a displacement field so features drift
-	 * instead of cross-fading in place. The candidates are tried in order per
-	 * prepared URL (e.g. a steering-level wind first, the surface wind with a
-	 * speed factor next). A candidate that fails for a domain is remembered and skipped,
-	 * and with none left the blend stays plain. `undefined` (or an empty list)
-	 * disables advection entirely. Takes effect on the next prepareUrl/setUrl.
-	 */
-	setAdvection(wind: GpuAdvectionSource[] | undefined): void {
-		this.advectSources = wind ? [...wind] : [];
 	}
 
 	/**
@@ -1264,28 +1178,6 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 
 		const clipMask = frame.clipping?.polygons ? renderer.getClipMask(frame.clipping) : undefined;
 
-		// Advected blend: features drift along the wind between the timesteps.
-		// The scales split the displacement across the morph (mix upstream,
-		// 1 - mix downstream) and carry the sign of the step, so scrubbing
-		// backwards rewinds the drift; a gap over 6h would fling features too far.
-		let advect: GpuDrawOptions['advect'];
-		if (mix < 1 && prevTexture && frame.advU && frame.advV) {
-			const dtSec =
-				frame.timeMs !== undefined && this.previousTimeMs !== undefined
-					? (frame.timeMs - this.previousTimeMs) / 1000
-					: 0;
-			if (dtSec !== 0 && Math.abs(dtSec) <= 6 * 3600) {
-				const g = frame.gridUniforms;
-				const degPerMps = (dtSec / 111_320) * (frame.advectFactor ?? 1);
-				advect = {
-					uTexture: renderer.getValueTexture(frame.advU, g.nx, g.ny),
-					vTexture: renderer.getValueTexture(frame.advV, g.nx, g.ny),
-					prevDeg: mix * degPerMps,
-					nextDeg: (1 - mix) * degPerMps
-				};
-			}
-		}
-
 		if (this.drawRaster || contours) {
 			const g = frame.gridUniforms;
 			renderer.draw({
@@ -1299,7 +1191,6 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				interpolation: frame.interpolation,
 				prevTexture,
 				mix,
-				advect,
 				lut: renderer.getLut(frame.colorScale, frame.colorBlend),
 				halfQuantum: frame.halfQuantum,
 				opacity: this.drawRaster ? opacity : 0,

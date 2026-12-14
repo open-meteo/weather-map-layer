@@ -60,7 +60,7 @@ export {
 // GPU custom layer (experimental, see src/gpu/README.md)
 
 export { WeatherGpuLayer } from './gpu/layer';
-export type { GpuAdvectionSource, WeatherGpuLayerOptions } from './gpu/layer';
+export type { WeatherGpuLayerOptions } from './gpu/layer';
 export { detectGpuSupport } from './gpu/support';
 export type { GpuSupport } from './gpu/support';
 export type { GpuArrowConfig } from './gpu/arrows';
