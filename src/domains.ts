@@ -178,11 +178,12 @@ const seamlessDomains: SeamlessDomain[] = [
 	},
 
 	/**
-	 * NCEP GFS + HRRR Seamless
+	 * NCEP GFS + RRFS Seamless
 	 *
 	 * Automatically selects the best NCEP model for the current zoom level:
-	 *   zoom 0+  → ncep_gfs025     (global, 0.25°)
-	 *   zoom 2+  → ncep_hrrr_conus (CONUS, ~3 km, Lambert Conformal)
+	 *   zoom 0+  → ncep_gfs025             (global, 0.25°)
+	 *   zoom 2+  → ncep_rrfs_north_america (North America, ~12 km, Rotated LatLon)
+	 *   zoom 3+  → ncep_rrfs_conus         (CONUS, ~3 km, Lambert Conformal)
 	 */
 	{
 		type: 'seamless',
@@ -192,7 +193,8 @@ const seamlessDomains: SeamlessDomain[] = [
 		time_interval: 'hourly',
 		model_interval: '6_hourly',
 		layers: [
-			{ domainValue: 'ncep_hrrr_conus', minZoom: 2, maxForecastHours: 48 },
+			{ domainValue: 'ncep_rrfs_conus', minZoom: 3, maxForecastHours: 84 },
+			{ domainValue: 'ncep_rrfs_north_america', minZoom: 2, maxForecastHours: 84 },
 			{ domainValue: 'ncep_gfs025', minZoom: 0 }
 		]
 	},
