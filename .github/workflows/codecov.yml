@@ -15,6 +15,8 @@ jobs:
           cache: 'npm'
       - name: Install dependencies
         run: npm install
+      - name: Install the browser of the shader tests
+        run: npx playwright install --with-deps --only-shell chromium
       - name: Run tests and collect coverage
         run: npm run coverage
       - name: Upload coverage to Codecov

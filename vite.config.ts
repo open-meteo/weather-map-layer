@@ -19,7 +19,9 @@ export default defineConfig({
 			// which would turn the file reader's WASM binary into a 2.8 MB base64
 			// data URL. As a separate file it transfers a third smaller, compiles
 			// while it streams in and can be kept compiled in the browser cache.
-			input: { index: 'src/index.ts' },
+			// The GPU layer is its own entry (`…/gpu`); the modules both entries use
+			// land in shared chunks, so they keep one protocol state between them.
+			input: { index: 'src/index.ts', gpu: 'src/gpu/index.ts' },
 			output: {
 				entryFileNames: '[name].mjs',
 				chunkFileNames: '[name].mjs',
