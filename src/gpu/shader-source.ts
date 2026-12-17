@@ -117,6 +117,26 @@ const float PI = 3.141592653589793;
 const float MISSING = 3.0e38;
 const float MISSING_THRESHOLD = 1.0e36;
 
+// (sin, cos) of an angle in radians, from a polynomial instead of the
+// built-ins. GLSL leaves the accuracy of sin/cos/tan to the driver (Vulkan
+// only asks for 2^-11) and software renderers use that slack: SwiftShader is
+// off by 2e-4. A projection scales the result by the earth radius, so with
+// the built-ins a 2 km Lambert grid sits half a cell away from the CPU path
+// there. The polynomial stays within 4e-7 on any driver.
+vec2 sinCos(float x) {
+	// Quarter turns q, remainder r in [-pi/4, pi/4].
+	float q = floor(x * (2.0 / PI) + 0.5);
+	float r = x - q * (0.5 * PI);
+	float r2 = r * r;
+	float s = r * (1.0 + r2 * (-1.0 / 6.0 + r2 * (1.0 / 120.0 + r2 * (-1.0 / 5040.0 + r2 / 362880.0))));
+	float c = 1.0 + r2 * (-0.5 + r2 * (1.0 / 24.0 + r2 * (-1.0 / 720.0 + r2 * (1.0 / 40320.0 - r2 / 3628800.0))));
+	float quadrant = q - 4.0 * floor(q * 0.25);
+	if (quadrant < 0.5) return vec2(s, c);
+	if (quadrant < 1.5) return vec2(c, -s);
+	if (quadrant < 2.5) return vec2(-s, -c);
+	return vec2(-c, s);
+}
+
 bool isMissing(float v) {
 	// Catches the sentinel, infinities and (on drivers that preserve them) NaNs:
 	// a NaN comparison is false, so "!(< threshold)" is true for NaN.
@@ -522,12 +542,11 @@ float gaussSampleCubic(sampler2D tex, ivec4 g, float lat, float lon, bool monoto
 const PROJECTION_BODIES: Record<string, string> = {
 	RotatedLatLonProjection: `
 	// A = (cosTheta, sinTheta, cosPhi, sinPhi)
-	float lonR = radians(lon);
-	float latR = radians(lat);
-	float clat = cos(latR);
-	float x1 = cos(lonR) * clat;
-	float y1 = sin(lonR) * clat;
-	float z1 = sin(latR);
+	vec2 scLon = sinCos(radians(lon));
+	vec2 scLat = sinCos(radians(lat));
+	float x1 = scLon.y * scLat.y;
+	float y1 = scLon.x * scLat.y;
+	float z1 = scLat.x;
 
 	float x2 = A.x * A.z * x1 + A.x * A.w * y1 + A.y * z1;
 	float y2 = -A.w * x1 + A.z * y1;
@@ -539,26 +558,29 @@ const PROJECTION_BODIES: Record<string, string> = {
 	// A = (lambda0, n, F, rho0), B.x = R
 	float phi = radians(lat);
 	float lam = radians(lon);
-	float theta = A.y * (lam - A.x);
+	vec2 scTheta = sinCos(A.y * (lam - A.x));
 	// tan(pi/4 + phi/2) > 0 for phi in (-90, 90), so pow() is well defined.
-	float p = A.z / pow(tan(PI * 0.25 + phi * 0.5), A.y);
-	return vec2(B.x * p * sin(theta), B.x * (A.w - p * cos(theta)));
+	vec2 scHalf = sinCos(PI * 0.25 + phi * 0.5);
+	float p = A.z / pow(scHalf.x / scHalf.y, A.y);
+	return vec2(B.x * p * scTheta.x, B.x * (A.w - p * scTheta.y));
 `,
 	LambertAzimuthalEqualAreaProjection: `
 	// A = (lambda0, sinPhi1, cosPhi1, R)
 	float phi = radians(lat);
 	float lam = radians(lon);
-	float dlam = lam - A.x;
-	float k = sqrt(2.0 / (1.0 + A.y * sin(phi) + A.z * cos(phi) * cos(dlam)));
-	return vec2(A.w * k * cos(phi) * sin(dlam), A.w * k * (A.z * sin(phi) - A.y * cos(phi) * cos(dlam)));
+	vec2 scPhi = sinCos(phi);
+	vec2 scLam = sinCos(lam - A.x);
+	float k = sqrt(2.0 / (1.0 + A.y * scPhi.x + A.z * scPhi.y * scLam.y));
+	return vec2(A.w * k * scPhi.y * scLam.x, A.w * k * (A.z * scPhi.x - A.y * scPhi.y * scLam.y));
 `,
 	StereographicProjection: `
 	// A = (lambda0, sinPhi1, cosPhi1, R)
 	float phi = radians(lat);
 	float lam = radians(lon);
-	float dlam = lam - A.x;
-	float k = (2.0 * A.w) / (1.0 + A.y * sin(phi) + A.z * cos(phi) * cos(dlam));
-	return vec2(k * cos(phi) * sin(dlam), k * (A.z * sin(phi) - A.y * cos(phi) * cos(dlam)));
+	vec2 scPhi = sinCos(phi);
+	vec2 scLam = sinCos(lam - A.x);
+	float k = (2.0 * A.w) / (1.0 + A.y * scPhi.x + A.z * scPhi.y * scLam.y);
+	return vec2(k * scPhi.y * scLam.x, k * (A.z * scPhi.x - A.y * scPhi.y * scLam.y));
 `
 };
 
