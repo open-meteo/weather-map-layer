@@ -86,7 +86,7 @@ The package ships as an ES module only, so load it from a `<script type="module"
 ```html
 <script type="module">
 	import * as maplibregl from 'https://unpkg.com/maplibre-gl@6.10.0/dist/maplibre-gl.mjs';
-	import * as OMWeatherMapLayer from 'https://unpkg.com/@openmeteo/weather-map-layer@0.3.3/dist/index.mjs'; // x-release-please-version
+	import * as OMWeatherMapLayer from 'https://unpkg.com/@openmeteo/weather-map-layer@0.3.4/dist/index.mjs'; // x-release-please-version
 
 	// Standard MapLibre GL JS setup
 	// ...
@@ -170,6 +170,10 @@ For the vector source examples there is the `examples/vector` sub-directory with
 - `examples/vector/temperature-anomaly.html` – shows a seasonal forecast map with temperature anomalies.
 - `examples/vector/temperature-labels.html` – displays all grid points for a model, using value data to show temperature labels.
 - `examples/vector/wind-arrows.html` – displays wind map with directional arrows.
+
+### GPU layer (experimental)
+
+`WeatherGpuLayer` is a MapLibre custom layer that renders a weather field on the GPU instead of through tiles. It has its own entry point, `@openmeteo/weather-map-layer/gpu`, so the main bundle does not contain it, and its API may still change between minor releases. See [src/gpu/README.md](./src/gpu/README.md) and `examples/gpu/custom-layer.html`.
 
 ## Framework Adapters
 
