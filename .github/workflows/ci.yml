@@ -12,12 +12,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version-file: .nvmrc
           cache: 'npm'
       - name: Install dependencies
         run: npm ci
+      - name: Install the browser of the shader tests
+        run: npx playwright install --with-deps --only-shell chromium
       - name: Linting
         run: npm run lint
       - name: Tests
