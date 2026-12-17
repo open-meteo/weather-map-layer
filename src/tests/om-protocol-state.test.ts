@@ -1,5 +1,13 @@
 import type { WeatherMapLayerFileReader } from '../om-file-reader';
-import { ensureData, getOrCreateState, getRanges } from '../om-protocol-state';
+import { defaultOmProtocolSettings } from '../om-protocol';
+import {
+	ensureData,
+	getDataState,
+	getOrCreateState,
+	getProtocolInstance,
+	getRanges
+} from '../om-protocol-state';
+import { parseUrlComponents } from '../utils/parse-url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -409,15 +417,20 @@ describe('ensureData – error state', () => {
 		const reader = new FakeReader();
 
 		const p = ensureData(state, asReader(reader), undefined);
-		reader.rejectCall(0, new Error('fetch failed'));
+		const failure = new Error('fetch failed');
+		reader.rejectCall(0, failure);
 		await expect(p).rejects.toThrow('fetch failed');
 
 		// The failed load must not leave the promise behind, or every later
 		// request would await the rejection instead of retrying
 		expect(state.data).toBeNull();
 		expect(state.dataPromise).toBeNull();
+		// getDataState reports 'error' from exactly this field
+		expect(state.lastError).toBe(failure);
 
+		// A retry clears the recorded error while the new load is in flight
 		const retry = ensureData(state, asReader(reader), undefined);
+		expect(state.lastError).toBeUndefined();
 		reader.resolveCall(1, { values: new Float32Array(1), directions: undefined });
 		await retry;
 		expect(state.data).not.toBeNull();
@@ -436,6 +449,9 @@ describe('ensureData – error state', () => {
 		reader.rejectCall(0, new DOMException('Aborted', 'AbortError'));
 		await expect(p).rejects.toMatchObject({ name: 'AbortError' });
 		expect(state.dataPromise).toBeNull();
+		// All subscribers cancelling is normal navigation, not a failed load,
+		// so getDataState must not report 'error' afterwards
+		expect(state.lastError).toBeUndefined();
 	});
 });
 
@@ -505,5 +521,31 @@ describe('ensureData – derivation context', () => {
 		});
 		reader.resolveCall(0, makeMockData());
 		await p;
+	});
+});
+
+describe('getDataState', () => {
+	it('follows a url from missing through loading and error to loaded', async () => {
+		const { stateByKey } = getProtocolInstance(defaultOmProtocolSettings);
+		const url = 'https://example.com/data_spatial/domain1/file.om?variable=temperature_2m';
+		const { fileAndVariableKey } = parseUrlComponents('om://' + url);
+		expect(getDataState(url)).toBe('missing');
+
+		const state = makeState(stateByKey, fileAndVariableKey);
+		const reader = new FakeReader();
+		const load = ensureData(state, asReader(reader), undefined);
+		expect(getDataState(url)).toBe('loading');
+		expect(getDataState('om://' + url)).toBe('loading');
+
+		reader.rejectCall(0, new Error('fetch failed'));
+		await expect(load).rejects.toThrow('fetch failed');
+		expect(getDataState(url)).toBe('error');
+
+		const retry = ensureData(state, asReader(reader), undefined);
+		reader.resolveCall(1, makeMockData());
+		await retry;
+		expect(getDataState(url)).toBe('loaded');
+
+		stateByKey.delete(fileAndVariableKey);
 	});
 });
