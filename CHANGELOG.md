@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.4](https://github.com/open-meteo/weather-map-layer/compare/v0.3.3...v0.3.4) (2026-12-17)
+
+
+### Features
+
+* add an experimental gpu custom layer ([#309](https://github.com/open-meteo/weather-map-layer/issues/309)) ([f3b797b](https://github.com/open-meteo/weather-map-layer/commit/f3b797b9ea3ae82591922ac9b6c8c099ac096255))
+
+
+### Bug Fixes
+
+* expose the data state and last load error of a url ([#406](https://github.com/open-meteo/weather-map-layer/issues/406)) ([cecf5b5](https://github.com/open-meteo/weather-map-layer/commit/cecf5b50ba6a7de003b26af41d2818959fd5f6ea))
+
 ## [0.3.3](https://github.com/open-meteo/weather-map-layer/compare/v0.3.2...v0.3.3) (2026-12-02)
 
 
