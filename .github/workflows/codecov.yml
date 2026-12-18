@@ -9,12 +9,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           cache: 'npm'
       - name: Install dependencies
         run: npm install
+      - name: Install the browser of the shader tests
+        run: npx playwright install --with-deps --only-shell chromium
       - name: Run tests and collect coverage
         run: npm run coverage
       - name: Upload coverage to Codecov
