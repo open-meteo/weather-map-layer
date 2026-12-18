@@ -1,8 +1,10 @@
 /**
  * The GRIB2 decoder, against a message cut from a real GFS inventory
  * (complex packing with spatial differencing, the template every GFS field
- * uses) with values checked against ecCodes' `grib_get_data`, and against
- * synthetic simple-packed messages for the layouts the real one does not show.
+ * uses) with values checked against ecCodes' `grib_get_data`, against a
+ * message cut from an ECMWF open data file (CCSDS compression, the template
+ * every field there uses), and against synthetic messages for the layouts
+ * and codes the real ones do not show.
  */
 import { decodeGrib2, toSouthWestOrigin } from '../grib/grib2-decoder';
 import { readFileSync } from 'node:fs';
@@ -14,6 +16,20 @@ import { buildGrib2Message } from './grib2-fixtures';
 const fixture = new Uint8Array(
 	readFileSync(new URL('./fixtures/gfs-rh-7mb.grib2', import.meta.url))
 );
+
+// Relative humidity at 10 hPa, IFS 0.25°, run 2026-12-09 00Z, 3 hour forecast.
+// ECMWF open data, CC BY 4.0.
+const ecmwfFixture = new Uint8Array(
+	readFileSync(new URL('./fixtures/ecmwf-r-10hpa.grib2', import.meta.url))
+);
+// Where its data representation section starts: after the 16-byte indicator,
+// every section begins with its length and number
+const ECMWF_SECTION_5 = (() => {
+	const view = new DataView(ecmwfFixture.buffer);
+	let position = 16;
+	while (ecmwfFixture[position + 4] !== 5) position += view.getUint32(position);
+	return position;
+})();
 
 describe('decodeGrib2', () => {
 	describe('GFS message with complex packing and spatial differencing', () => {
@@ -121,6 +137,135 @@ describe('decodeGrib2', () => {
 		});
 	});
 
+	describe('ECMWF message with CCSDS compression', () => {
+		const field = decodeGrib2(ecmwfFixture);
+
+		it('reads the lat/lon grid definition', () => {
+			expect(field.ni).toBe(1440);
+			expect(field.nj).toBe(721);
+			expect(field.lat1).toBe(90);
+			expect(field.lon1).toBe(180);
+			expect(field.di).toBe(0.25);
+			expect(field.jScansNegatively).toBe(true);
+			expect(field.iScansNegatively).toBe(false);
+			expect(field.values.length).toBe(1440 * 721);
+		});
+
+		it('decodes the values', () => {
+			// The message exercises zero blocks, runs of them to the end of a
+			// segment, the second extension and sample splitting.
+			// Scan-order index: row from the north pole, column from 180° W eastwards
+			const at = (lat: number, lon: number) => ((90 - lat) / 0.25) * 1440 + (lon + 180) / 0.25;
+			expect(field.values[at(90, -180)]).toBeCloseTo(8.5, 3);
+			expect(field.values[at(89.75, -180)]).toBeCloseTo(8, 3);
+			expect(field.values[at(71.5, -22.5)]).toBeCloseTo(45.5, 3);
+			expect(field.values[at(45, 10)]).toBeCloseTo(2, 3);
+			expect(field.values[at(0, 0)]).toBeCloseTo(0, 3);
+			expect(field.values[at(-90, 179.75)]).toBeCloseTo(0, 3);
+
+			let min = Infinity;
+			let max = -Infinity;
+			let sum = 0;
+			for (const value of field.values) {
+				min = Math.min(min, value);
+				max = Math.max(max, value);
+				sum += value;
+			}
+			expect(min).toBeCloseTo(0, 3);
+			expect(max).toBeCloseTo(45.5, 3);
+			expect(sum / field.values.length).toBeCloseTo(1.438369, 5);
+		});
+
+		it('has the quantum of the binary scaling', () => {
+			expect(field.quantum).toBe(0.5);
+		});
+
+		it('names CCSDS options it does not decode', () => {
+			const message = ecmwfFixture.slice();
+			// The flags sit at offset 21 of section 5; 32 pads every interval to a byte
+			message[ECMWF_SECTION_5 + 21] |= 32;
+			expect(() => decodeGrib2(message)).toThrow('CCSDS packing with flags 46');
+		});
+
+		it('reports a data section that ends early', () => {
+			const message = ecmwfFixture.slice();
+			// Claim a reference interval more than the data holds
+			const view = new DataView(message.buffer);
+			view.setUint32(ECMWF_SECTION_5 + 5, view.getUint32(ECMWF_SECTION_5 + 5) + 64 * 128);
+			expect(() => decodeGrib2(message)).toThrow('ended before all values were read');
+		});
+	});
+
+	describe('CCSDS compression of synthetic messages', () => {
+		// Twelve-bit values that jump between the ends of the range, where a
+		// difference is coded by its distance from the nearer end, and a count
+		// that fills neither the last block nor the last interval
+		const values = Array.from({ length: 77 }, (_, i) =>
+			i % 7 === 0 ? 0 : i % 5 === 0 ? 4095 : (i * 613) % 4096
+		);
+		const message = { ni: 11, nj: 7, lat1: 6, lon1: 0, di: 1, dj: 1, values };
+
+		it('decodes blocks stored as they are', () => {
+			const field = decodeGrib2(
+				buildGrib2Message({ ...message, ccsds: { blockSize: 8, interval: 4 } })
+			);
+			expect([...field.values]).toEqual(values);
+		});
+
+		it('decodes blocks split into unary high bits and low bits', () => {
+			for (const low of [0, 3, 9]) {
+				const smooth = values.map((_, i) => 2000 + Math.round(40 * Math.sin(i)));
+				const field = decodeGrib2(
+					buildGrib2Message({
+						...message,
+						values: low === 0 ? smooth : values,
+						ccsds: { blockSize: 16, interval: 2, low }
+					})
+				);
+				expect([...field.values]).toEqual(low === 0 ? smooth : values);
+			}
+		});
+
+		it('reads the block header in the width the sample size calls for', () => {
+			// Three bits up to eight-bit samples, five bits above sixteen; twelve
+			// bits, with four, are what the other tests use
+			for (const range of [200, 100000]) {
+				const ranged = values.map((value) => (value * 31) % range);
+				const field = decodeGrib2(
+					buildGrib2Message({
+						...message,
+						values: ranged,
+						ccsds: { blockSize: 32, interval: 1, low: 4 }
+					})
+				);
+				expect([...field.values]).toEqual(ranged);
+			}
+		});
+
+		it('fills bitmapped-out points with NaN', () => {
+			const holed = values.map((value, i) => (i % 9 === 4 ? NaN : value));
+			const field = decodeGrib2(
+				buildGrib2Message({
+					...message,
+					values: holed,
+					ccsds: { blockSize: 8, interval: 4, low: 8 }
+				})
+			);
+			expect([...field.values]).toEqual(holed);
+		});
+
+		it('decodes a constant field stored with zero bits per value', () => {
+			const field = decodeGrib2(
+				buildGrib2Message({
+					...message,
+					values: values.map(() => 4),
+					ccsds: { blockSize: 8, interval: 4 }
+				})
+			);
+			expect([...field.values]).toEqual(values.map(() => 4));
+		});
+	});
+
 	describe('rejects what it cannot decode', () => {
 		it('rejects data that is not a GRIB message', () => {
 			expect(() => decodeGrib2(new Uint8Array(32))).toThrow('Not a GRIB message');
@@ -205,6 +350,16 @@ describe('toSouthWestOrigin', () => {
 			})
 		);
 		expect([...toSouthWestOrigin(field)]).toEqual([1, 2, 3, 4]);
+	});
+
+	it('puts the ECMWF field in the layout of the ecmwf_ifs025 grid', () => {
+		const field = decodeGrib2(ecmwfFixture);
+		const values = toSouthWestOrigin(field);
+		const at = (lat: number, lon: number) => ((lat + 90) / 0.25) * 1440 + (lon + 180) / 0.25;
+		expect(values[at(71.5, -22.5)]).toBeCloseTo(45.5, 3);
+		expect(values[at(45, 10)]).toBeCloseTo(2, 3);
+		// The message starts at 180° W already, so only the rows are flipped
+		expect(values[0]).toBe(field.values[720 * 1440]);
 	});
 
 	it('puts the GFS field in the layout of the ncep_gfs025 grid', () => {

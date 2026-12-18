@@ -1,13 +1,15 @@
 /**
  * GRIB2 decoder for the messages the indexed-GRIB reader fetches by byte
  * range, one message at a time. It covers what NCEP writes for the GFS
- * products: grid templates 3.0 (regular lat/lon) and 3.40 (Gaussian) in plain
- * row-major scan order, data templates 5.0 (simple packing), 5.2 (complex
- * packing) and 5.3 (complex packing with spatial differencing), and an
- * optional bitmap. Anything else is rejected with an error naming the template.
+ * products and ECMWF for its open data: grid templates 3.0 (regular lat/lon)
+ * and 3.40 (Gaussian) in plain row-major scan order, data templates 5.0
+ * (simple packing), 5.2 (complex packing), 5.3 (complex packing with spatial
+ * differencing) and 5.42 (CCSDS compression), and an optional bitmap.
+ * Anything else is rejected with an error naming the template.
  *
  * The algorithms follow NCEP's g2clib (`simunpack.c`, `comunpack.c`), which
- * is the reference implementation of these templates.
+ * is the reference implementation of the packing templates, and for CCSDS the
+ * decoder of libaec (`decode.c`), which ecCodes writes and reads it with.
  */
 
 /** One decoded field, as laid out in the message. */
@@ -58,6 +60,10 @@ interface DataRepresentation {
 	// Spatial differencing (template 5.3)
 	differencingOrder: number;
 	descriptorOctets: number;
+	// CCSDS compression (template 5.42)
+	ccsdsFlags: number;
+	ccsdsBlockSize: number;
+	ccsdsReferenceInterval: number;
 }
 
 const GRIB_MAGIC = 0x47524942; // "GRIB"
@@ -186,10 +192,11 @@ const parseGridDefinition = (section: Uint8Array): GridDefinition => {
 const parseDataRepresentation = (section: Uint8Array): DataRepresentation => {
 	const view = new DataView(section.buffer, section.byteOffset, section.byteLength);
 	const template = view.getUint16(9);
-	if (template !== 0 && template !== 2 && template !== 3) {
+	if (template !== 0 && template !== 2 && template !== 3 && template !== 42) {
 		throw new Error(`GRIB data representation template 5.${template} is not supported`);
 	}
-	const complex = template !== 0;
+	const complex = template === 2 || template === 3;
+	const ccsds = template === 42;
 	return {
 		numberOfValues: view.getUint32(5),
 		template,
@@ -206,7 +213,10 @@ const parseDataRepresentation = (section: Uint8Array): DataRepresentation => {
 		lastGroupLength: complex ? view.getUint32(42) : 0,
 		bitsPerGroupLength: complex ? section[46] : 0,
 		differencingOrder: template === 3 ? section[47] : 0,
-		descriptorOctets: template === 3 ? section[48] : 0
+		descriptorOctets: template === 3 ? section[48] : 0,
+		ccsdsFlags: ccsds ? section[21] : 0,
+		ccsdsBlockSize: ccsds ? section[22] : 0,
+		ccsdsReferenceInterval: ccsds ? view.getUint16(23) : 0
 	};
 };
 
@@ -270,10 +280,33 @@ class BitReader {
 	align(): void {
 		this.position = (this.position + 7) & ~7;
 	}
+
+	/** Counts the zero bits up to the next set bit and moves past that bit. */
+	readUnary(): number {
+		const { bytes } = this;
+		const start = this.position;
+		let index = start >>> 3;
+		// The rest of the current byte, then whole bytes until one has a set bit
+		let rest = bytes[index] & (0xff >>> (start & 7));
+		while (rest === 0) {
+			index++;
+			if (index >= bytes.length) {
+				throw new Error('GRIB data section ended before all values were read');
+			}
+			rest = bytes[index];
+		}
+		// `rest` is below 256, so its highest set bit is at 24 or later of 32
+		const bit = index * 8 + Math.clz32(rest) - 24;
+		this.position = bit + 1;
+		return bit - start;
+	}
 }
 
-const unpack = (data: Uint8Array, repr: DataRepresentation): Float32Array =>
-	repr.template === 0 ? unpackSimple(data, repr) : unpackComplex(data, repr);
+const unpack = (data: Uint8Array, repr: DataRepresentation): Float32Array => {
+	if (repr.template === 0) return unpackSimple(data, repr);
+	if (repr.template === 42) return unpackCcsds(data, repr);
+	return unpackComplex(data, repr);
+};
 
 /** Scales packed integers to field values, as g2clib does in single precision. */
 const scaleValues = (
@@ -436,6 +469,132 @@ const undoSpatialDifferencing = (
 			integers[at(i)] += minimum + 2 * integers[at(i - 1)] - integers[at(i - 2)];
 		}
 	}
+};
+
+// Options of the CCSDS coder (`ccsdsFlags`), named as in libaec
+const AEC_DATA_SIGNED = 1;
+const AEC_DATA_PREPROCESS = 8;
+const AEC_RESTRICTED = 16;
+const AEC_PAD_RSI = 32;
+/** The zero-block count that stands for "to the end of the segment". */
+const CCSDS_REST_OF_SEGMENT = 5;
+/** Blocks per segment, which a run of zero blocks does not cross. */
+const CCSDS_SEGMENT_BLOCKS = 64;
+
+/**
+ * CCSDS 121.0-B adaptive entropy coding, as ecCodes writes it through libaec:
+ * unsigned samples, each coded as its difference from the one before
+ * (preprocessing), in blocks that each pick the cheapest of four codes. Every
+ * `ccsdsReferenceInterval` blocks the first sample is stored as it is.
+ */
+const unpackCcsds = (data: Uint8Array, repr: DataRepresentation): Float32Array => {
+	const count = repr.numberOfValues;
+	const bitsPerSample = repr.bitsPerValue;
+	const integers = new Float64Array(count);
+	// A constant field has no data: every value is the reference value
+	if (bitsPerSample === 0) return scaleValues(integers, undefined, repr);
+
+	const flags = repr.ccsdsFlags;
+	if (
+		!(flags & AEC_DATA_PREPROCESS) ||
+		flags & (AEC_DATA_SIGNED | AEC_RESTRICTED | AEC_PAD_RSI) ||
+		bitsPerSample > 32
+	) {
+		throw new Error(
+			`GRIB CCSDS packing with flags ${flags} and ${bitsPerSample} bits per value is not supported`
+		);
+	}
+	const blockSize = repr.ccsdsBlockSize;
+	const interval = repr.ccsdsReferenceInterval;
+	if (blockSize === 0 || interval === 0) {
+		throw new Error('GRIB CCSDS packing declares an empty block or reference interval');
+	}
+
+	const reader = new BitReader(data);
+	const idBits = bitsPerSample > 16 ? 5 : bitsPerSample > 8 ? 4 : 3;
+	const uncompressedId = 2 ** idBits - 1;
+	const maximum = 2 ** bitsPerSample - 1;
+	const middle = 2 ** (bitsPerSample - 1);
+
+	let written = 0;
+	let previous = 0;
+	// Stores a sample given as its mapped difference from the previous one:
+	// small differences alternate in sign (0, -1, 1, -2, ...), larger ones can
+	// only point away from the nearer end of the value range. Samples past
+	// the declared count pad the last block and are dropped.
+	const put = (mapped: number): void => {
+		if (written >= count) return;
+		const half = Math.ceil(mapped / 2);
+		const upper = previous >= middle;
+		if (half <= (upper ? maximum - previous : previous)) {
+			previous += mapped % 2 ? -half : half;
+		} else {
+			previous = upper ? maximum - mapped : mapped;
+		}
+		integers[written++] = previous;
+	};
+	const putReference = (): void => {
+		previous = reader.read(bitsPerSample);
+		if (written < count) integers[written++] = previous;
+	};
+
+	const high = new Float64Array(blockSize);
+	while (written < count) {
+		for (let block = 0; block < interval && written < count;) {
+			// The first block of an interval holds the reference sample
+			const first = block === 0;
+			const id = reader.read(idBits);
+			if (id === uncompressedId) {
+				// Every sample as it is, the first one being the reference
+				if (first) putReference();
+				for (let i = first ? 1 : 0; i < blockSize; i++) put(reader.read(bitsPerSample));
+				block++;
+			} else if (id > 0) {
+				// Sample splitting: the high bits of each sample in unary,
+				// then the `id - 1` low bits of each
+				const low = id - 1;
+				const samples = blockSize - (first ? 1 : 0);
+				if (first) putReference();
+				for (let i = 0; i < samples; i++) high[i] = reader.readUnary();
+				for (let i = 0; i < samples; i++) {
+					put(low > 0 ? high[i] * 2 ** low + reader.read(low) : high[i]);
+				}
+				block++;
+			} else if (reader.read(1) === 1) {
+				// Second extension: one unary code for each pair of samples,
+				// numbering the pairs by their sum and then by the second one
+				if (first) putReference();
+				for (let i = first ? 1 : 0; i < blockSize; i += 2 - (i % 2)) {
+					const code = reader.readUnary();
+					let sum = 0;
+					while (((sum + 1) * (sum + 2)) / 2 <= code) sum++;
+					const second = code - (sum * (sum + 1)) / 2;
+					// The reference sample stands in for the first of its pair
+					if (i % 2 === 0) put(sum - second);
+					put(second);
+				}
+				block++;
+			} else {
+				// A run of blocks whose samples all repeat the one before
+				if (first) putReference();
+				let blocks = reader.readUnary() + 1;
+				if (blocks === CCSDS_REST_OF_SEGMENT) {
+					blocks = Math.min(
+						interval - block,
+						CCSDS_SEGMENT_BLOCKS - (block % CCSDS_SEGMENT_BLOCKS)
+					);
+				} else if (blocks > CCSDS_REST_OF_SEGMENT) {
+					blocks--;
+				}
+				for (let i = blocks * blockSize - (first ? 1 : 0); i > 0 && written < count; i--) {
+					integers[written++] = previous;
+				}
+				block += blocks;
+			}
+		}
+	}
+
+	return scaleValues(integers, undefined, repr);
 };
 
 /**
