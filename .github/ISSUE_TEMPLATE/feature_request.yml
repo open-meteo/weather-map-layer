@@ -1,0 +1,29 @@
+name: Feature request
+description: Something the library should draw or offer that it does not yet.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to see?
+      description: Describe it the way you would use it. A sketch of the API or a link to something similar is welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What would it help you with?
+      description: What you are building and where the library stops you. This often decides how it gets built.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does it belong?
+      options:
+        - Raster tiles
+        - Arrows, contour lines and grid points (vector tiles)
+        - GPU layer (experimental)
+        - Models, grids and variables
+        - Colour scales
+        - Adapters (Mapbox, Leaflet, OpenLayers, Cesium)
+        - Documentation and examples
+        - Something else
