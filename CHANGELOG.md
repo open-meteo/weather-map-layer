@@ -42,7 +42,6 @@
 
 ### Bug Fixes
 
-* add ts 7 guard for dependabot ([#374](https://github.com/open-meteo/weather-map-layer/issues/374)) ([bd78167](https://github.com/open-meteo/weather-map-layer/commit/bd78167172aa46768f4cd0894e5432cdb848bca7))
 * featname the time step delta time throughout the API ([#366](https://github.com/open-meteo/weather-map-layer/issues/366)) ([36ab42a](https://github.com/open-meteo/weather-map-layer/commit/36ab42a218fe93c2cf859046412ae0d123722ab5))
 * move examples away from `dwd_icon` ([#367](https://github.com/open-meteo/weather-map-layer/issues/367)) ([02743e5](https://github.com/open-meteo/weather-map-layer/commit/02743e59cc34416955f6c9c6db5487f932a6237e))
 
@@ -114,10 +113,6 @@
 ### Bug Fixes
 
 * better support multiple variables ([#292](https://github.com/open-meteo/weather-map-layer/issues/292)) ([4c511a3](https://github.com/open-meteo/weather-map-layer/commit/4c511a3555abced05528ebfb9c6caf69cb428768))
-* bump @openmeteo/filereader ([#327](https://github.com/open-meteo/weather-map-layer/issues/327)) ([a88e048](https://github.com/open-meteo/weather-map-layer/commit/a88e0488602da4d32b2fa2707d19fcfd0fd9f620))
-* bump the openmeteo group across 1 directory with 10 updates ([#298](https://github.com/open-meteo/weather-map-layer/issues/298)) ([4a5ab56](https://github.com/open-meteo/weather-map-layer/commit/4a5ab5698d62041e72846cdc5a8f8cdde36b5142))
-* bump the openmeteo group with 14 updates ([#313](https://github.com/open-meteo/weather-map-layer/issues/313)) ([707d734](https://github.com/open-meteo/weather-map-layer/commit/707d7341172acc7315618511baa1002ba0d9bf3d))
-* bump the openmeteo group with 4 updates ([#323](https://github.com/open-meteo/weather-map-layer/issues/323)) ([28e174a](https://github.com/open-meteo/weather-map-layer/commit/28e174a8d484a193e9ca40f9438f10985cee6a30))
 * cancel data reads for abandoned frames ([#316](https://github.com/open-meteo/weather-map-layer/issues/316)) ([7ae26ee](https://github.com/open-meteo/weather-map-layer/commit/7ae26eea919a9fb246258cbe3b621d3efb0d4d7f))
 * circular direction interpolation ([#303](https://github.com/open-meteo/weather-map-layer/issues/303)) ([16f524b](https://github.com/open-meteo/weather-map-layer/commit/16f524ba5cdac869681b5a3c0f188c813d776026))
 * retire bunnycdn ([#306](https://github.com/open-meteo/weather-map-layer/issues/306)) ([37136ba](https://github.com/open-meteo/weather-map-layer/commit/37136ba4efa2abb332222b5079ce29a951b2588f))
@@ -152,25 +147,6 @@
 
 * add file reader type to exports ([#271](https://github.com/open-meteo/weather-map-layer/issues/271)) ([a7a4d82](https://github.com/open-meteo/weather-map-layer/commit/a7a4d829053cc90b8587bdf4c64737f3cff8ebb1))
 * add minifying for cjs and mjs ([34dbf6a](https://github.com/open-meteo/weather-map-layer/commit/34dbf6aea393c0e8c0f13055bbad03a19b78df17))
-* bump @types/node from 25.6.2 to 25.7.0 in the openmeteo group ([#249](https://github.com/open-meteo/weather-map-layer/issues/249)) ([d9042e4](https://github.com/open-meteo/weather-map-layer/commit/d9042e4f6c2c370a1946ccd683ff8a2f0e6aeb33))
-* bump @types/node from 25.9.0 to 26.0.0 in the openmeteo group ([#269](https://github.com/open-meteo/weather-map-layer/issues/269)) ([ec86a47](https://github.com/open-meteo/weather-map-layer/commit/ec86a477836a2328554b6669e6229fb743504cd7))
-* bump actions/checkout from 6 to 6.0.2 ([#256](https://github.com/open-meteo/weather-map-layer/issues/256)) ([f8aefe8](https://github.com/open-meteo/weather-map-layer/commit/f8aefe88c99e23f4f7cb982d55a1c7433bf2747a))
-* bump actions/checkout from 6.0.2 to 6.0.3 ([#262](https://github.com/open-meteo/weather-map-layer/issues/262)) ([f9d0502](https://github.com/open-meteo/weather-map-layer/commit/f9d0502730ad41223abf95ed141817a31f3cdbbc))
-* bump actions/checkout from 6.0.3 to 7.0.0 ([#268](https://github.com/open-meteo/weather-map-layer/issues/268)) ([7ee4684](https://github.com/open-meteo/weather-map-layer/commit/7ee468498f651190c16969842a63e40ecb19f522))
-* bump actions/checkout from 7.0.0 to 7.0.1 ([#289](https://github.com/open-meteo/weather-map-layer/issues/289)) ([b45a975](https://github.com/open-meteo/weather-map-layer/commit/b45a9757fc81c9712d9a9a9afc1047467b8a9484))
-* bump actions/setup-node from 6 to 6.3.0 ([#238](https://github.com/open-meteo/weather-map-layer/issues/238)) ([80a637c](https://github.com/open-meteo/weather-map-layer/commit/80a637c134df7af42a62d73f67e2dff64abb7cc5))
-* bump actions/setup-node from 6.3.0 to 6.4.0 ([#240](https://github.com/open-meteo/weather-map-layer/issues/240)) ([208c638](https://github.com/open-meteo/weather-map-layer/commit/208c638b0c27a51ee6f93c73b5797c25e67b1f3e))
-* bump actions/setup-node from 6.4.0 to 7.0.0 ([#286](https://github.com/open-meteo/weather-map-layer/issues/286)) ([e651cc1](https://github.com/open-meteo/weather-map-layer/commit/e651cc1b0dae06ceec6f8827b217289bab3075d7))
-* bump codecov/codecov-action from 6 to 6.0.1 ([#253](https://github.com/open-meteo/weather-map-layer/issues/253)) ([85bd3c0](https://github.com/open-meteo/weather-map-layer/commit/85bd3c086374c140ba79262da35ae6196d95671a))
-* bump codecov/codecov-action from 6.0.1 to 7.0.0 ([#263](https://github.com/open-meteo/weather-map-layer/issues/263)) ([6f89b97](https://github.com/open-meteo/weather-map-layer/commit/6f89b9715ceaee60ef7a32518a6fc7c82b9c1315))
-* bump googleapis/release-please-action from 4 to 4.4.1 ([#241](https://github.com/open-meteo/weather-map-layer/issues/241)) ([12eeb65](https://github.com/open-meteo/weather-map-layer/commit/12eeb657f8eb6014fac83422d1266813edae14b8))
-* bump googleapis/release-please-action from 4.4.1 to 5.0.0 ([#243](https://github.com/open-meteo/weather-map-layer/issues/243)) ([ba120dd](https://github.com/open-meteo/weather-map-layer/commit/ba120dded0f4f2f9afc3a9ba3b22831e62403be5))
-* bump the openmeteo group with 2 updates ([#284](https://github.com/open-meteo/weather-map-layer/issues/284)) ([7ccee54](https://github.com/open-meteo/weather-map-layer/commit/7ccee541af512b930656e83466b123ab36742bf5))
-* bump the openmeteo group with 3 updates ([#254](https://github.com/open-meteo/weather-map-layer/issues/254)) ([a393e6f](https://github.com/open-meteo/weather-map-layer/commit/a393e6f60ff614bfa0cf2ed07a2ecb496a2b5607))
-* bump the openmeteo group with 3 updates ([#255](https://github.com/open-meteo/weather-map-layer/issues/255)) ([909939c](https://github.com/open-meteo/weather-map-layer/commit/909939ccb6fb0e19ecee399c163ab0aa91993af6))
-* bump the openmeteo group with 3 updates ([#257](https://github.com/open-meteo/weather-map-layer/issues/257)) ([9f58021](https://github.com/open-meteo/weather-map-layer/commit/9f58021b9e09fb3206d14ba23f6f1ffb6dd04d01))
-* bump the openmeteo group with 4 updates ([#265](https://github.com/open-meteo/weather-map-layer/issues/265)) ([e65d690](https://github.com/open-meteo/weather-map-layer/commit/e65d69040f66215b46254c14eba1acfc0aa7af31))
-* bump the openmeteo group with 7 updates ([#276](https://github.com/open-meteo/weather-map-layer/issues/276)) ([afd61c1](https://github.com/open-meteo/weather-map-layer/commit/afd61c1bc9cbb18c008b6d7244e9f74578e2fda9))
 * cams eu domain ([#209](https://github.com/open-meteo/weather-map-layer/issues/209)) ([7888ba4](https://github.com/open-meteo/weather-map-layer/commit/7888ba44303f074b46e74e9fbb855f7e32ecbf69))
 * correct export paths ([#252](https://github.com/open-meteo/weather-map-layer/issues/252)) ([cb8d22d](https://github.com/open-meteo/weather-map-layer/commit/cb8d22d92754e7060c04ec20eaa7ddf0f104e57c))
 * correct GEM model strings ([#261](https://github.com/open-meteo/weather-map-layer/issues/261)) ([27ee616](https://github.com/open-meteo/weather-map-layer/commit/27ee6164f301b7ad58c57cf856c40b26300a4062))
@@ -215,10 +191,6 @@
 
 ### Bug Fixes
 
-* bump codecov/codecov-action from 5 to 6 ([#224](https://github.com/open-meteo/weather-map-layer/issues/224)) ([48a2cb7](https://github.com/open-meteo/weather-map-layer/commit/48a2cb714c893c4ed7d135cfc25aad5c02a4c88f))
-* bump the openmeteo group with 2 updates ([#223](https://github.com/open-meteo/weather-map-layer/issues/223)) ([568cc2c](https://github.com/open-meteo/weather-map-layer/commit/568cc2cffd8e4c757d635b91c955ca1fcb0d6027))
-* bump the openmeteo group with 8 updates ([#218](https://github.com/open-meteo/weather-map-layer/issues/218)) ([bb7064d](https://github.com/open-meteo/weather-map-layer/commit/bb7064dc6c498ad4208a51217257f78391bab0f4))
-* bump typescript from 5.9.3 to 6.0.2 in the openmeteo group ([#225](https://github.com/open-meteo/weather-map-layer/issues/225)) ([4b7a67e](https://github.com/open-meteo/weather-map-layer/commit/4b7a67e30d1ba63651a3fdc180e2e6b7084645e5))
 * change last names to new repo name ([#222](https://github.com/open-meteo/weather-map-layer/issues/222)) ([e7428cf](https://github.com/open-meteo/weather-map-layer/commit/e7428cfd2e7dd9c780c79c0bef0f4c8968ed8cd5))
 * change to tilejson v3 ([#221](https://github.com/open-meteo/weather-map-layer/issues/221)) ([095b66d](https://github.com/open-meteo/weather-map-layer/commit/095b66d450102dbbac1fa809a295624abc0a0977))
 * rm big tile snapping in favour of smaller tile snapping ([#227](https://github.com/open-meteo/weather-map-layer/issues/227)) ([830e9a8](https://github.com/open-meteo/weather-map-layer/commit/830e9a8f0015fe5c053c21f2a97b60ca3592b6de))
@@ -233,7 +205,6 @@
 
 ### Bug Fixes
 
-* bump globals from 17.3.0 to 17.4.0 in the openmeteo group ([#208](https://github.com/open-meteo/weather-map-layer/issues/208)) ([11c92d8](https://github.com/open-meteo/weather-map-layer/commit/11c92d81152f91f40702d4ec86a9489310d931dd))
 * ecmwf_ifs model_interval definition ([7943ef3](https://github.com/open-meteo/weather-map-layer/commit/7943ef32a6f5774b85446d53b4a7cbaed4017027))
 * extract maplibre object from `bounds.ts` ([#196](https://github.com/open-meteo/weather-map-layer/issues/196)) ([0cda83c](https://github.com/open-meteo/weather-map-layer/commit/0cda83c44f9f0a0ba2de3b2707268dcdb0524a8f))
 * relative path for local development script ([#207](https://github.com/open-meteo/weather-map-layer/issues/207)) ([b6d7bc4](https://github.com/open-meteo/weather-map-layer/commit/b6d7bc4ee692e797905efac35ae53b32cad599f0))
@@ -261,10 +232,6 @@
 
 ### Bug Fixes
 
-* bump globals from 17.0.0 to 17.1.0 in the openmeteo group ([#163](https://github.com/open-meteo/weather-map-layer/issues/163)) ([5814260](https://github.com/open-meteo/weather-map-layer/commit/58142603ead1a3461da713aa7cd81258ad22a0aa))
-* bump openmeteo/file-reader ([1a36289](https://github.com/open-meteo/weather-map-layer/commit/1a3628915cf22141b9272206d184bb6d514242db))
-* bump the openmeteo group across 1 directory with 5 updates ([#156](https://github.com/open-meteo/weather-map-layer/issues/156)) ([0bd4a39](https://github.com/open-meteo/weather-map-layer/commit/0bd4a399f575f4e34a6b8bd77c84b7eb712eedaf))
-* bump the openmeteo group with 6 updates ([#164](https://github.com/open-meteo/weather-map-layer/issues/164)) ([585d378](https://github.com/open-meteo/weather-map-layer/commit/585d3788a37d5768437d21d80a1550dd39eae8e6))
 * Correct attribution ([#175](https://github.com/open-meteo/weather-map-layer/issues/175)) ([684af9b](https://github.com/open-meteo/weather-map-layer/commit/684af9b487aa94309c96d98d8a2f30c71278ef44))
 * liveserver is dev dependency ([928f948](https://github.com/open-meteo/weather-map-layer/commit/928f9482b7ff3e86e89fac9cf8d807955cee0cc2))
 * Remove resolution option ([#179](https://github.com/open-meteo/weather-map-layer/issues/179)) ([08f3ee1](https://github.com/open-meteo/weather-map-layer/commit/08f3ee145c368c8aa0af5da19ef8f14073ff7c38))
@@ -281,7 +248,6 @@
 
 ### Bug Fixes
 
-* bump the openmeteo group with 4 updates ([#151](https://github.com/open-meteo/weather-map-layer/issues/151)) ([323da34](https://github.com/open-meteo/weather-map-layer/commit/323da34ed37ae493eeae0f160e29f36567a24f17))
 * Interpolation across dateline ([#148](https://github.com/open-meteo/weather-map-layer/issues/148)) ([6ad0355](https://github.com/open-meteo/weather-map-layer/commit/6ad03559d80258d9ef5709ad6e62402a0b6ae959))
 * remove assertion for valid om urls ([#153](https://github.com/open-meteo/weather-map-layer/issues/153)) ([bd46b31](https://github.com/open-meteo/weather-map-layer/commit/bd46b31eff97568f2b03f6e016336bbfcae71854))
 
@@ -302,7 +268,6 @@
 
 ### Bug Fixes
 
-* bump the openmeteo group with 4 updates ([#137](https://github.com/open-meteo/weather-map-layer/issues/137)) ([4b134bd](https://github.com/open-meteo/weather-map-layer/commit/4b134bd4a8de82e48fdba72b7757a9ec51a572ab))
 * Correctly normalize longitude values everywhere ([#138](https://github.com/open-meteo/weather-map-layer/issues/138)) ([f845bd8](https://github.com/open-meteo/weather-map-layer/commit/f845bd88575e5bb1927f164ddad27eedb392a515))
 
 ## [0.0.10](https://github.com/open-meteo/weather-map-layer/compare/v0.0.9...v0.0.10) (2025-12-22)
@@ -321,8 +286,6 @@
 * Add codecov dependenies ([#128](https://github.com/open-meteo/weather-map-layer/issues/128)) ([151af93](https://github.com/open-meteo/weather-map-layer/commit/151af930424fb3504cc2916f779ab2e2cc54ef1a))
 * Add opacity to paint property in examples ([#130](https://github.com/open-meteo/weather-map-layer/issues/130)) ([9bbaaa8](https://github.com/open-meteo/weather-map-layer/commit/9bbaaa8c5ab67bf4003495096e5c79ec92d1cb72))
 * Attempt to slice on null ([#131](https://github.com/open-meteo/weather-map-layer/issues/131)) ([3d929ac](https://github.com/open-meteo/weather-map-layer/commit/3d929ac9373d1201dcf2eee39c174ceac449a371))
-* Bump maplibre-gl from 5.13.0 to 5.14.0 in the openmeteo group ([#121](https://github.com/open-meteo/weather-map-layer/issues/121)) ([73d4246](https://github.com/open-meteo/weather-map-layer/commit/73d4246e37461c0f05aa73ee8745f45f49a78fa5))
-* Bump the openmeteo group with 5 updates ([#136](https://github.com/open-meteo/weather-map-layer/issues/136)) ([c4fe97a](https://github.com/open-meteo/weather-map-layer/commit/c4fe97a62f56d295ea12a6d128b5ab2213e5a004))
 * Interpolation artifacts due to numerical instabilities ([#120](https://github.com/open-meteo/weather-map-layer/issues/120)) ([2311906](https://github.com/open-meteo/weather-map-layer/commit/2311906b83df65810ef692a9a8a43c2ec1505c31))
 * Outdated mapbox layer version in examples ([#134](https://github.com/open-meteo/weather-map-layer/issues/134)) ([bea2ae1](https://github.com/open-meteo/weather-map-layer/commit/bea2ae15744edf50d9666f5e461dc68084ce4276))
 
@@ -343,7 +306,6 @@
 ### Bug Fixes
 
 * Await `ensureData` before `getTileJson` ([#113](https://github.com/open-meteo/weather-map-layer/issues/113)) ([12a12e1](https://github.com/open-meteo/weather-map-layer/commit/12a12e18558a1dfa9c2c1d0223dd18b692783bef))
-* Bump tsx from 4.20.6 to 4.21.0 in the openmeteo group ([#106](https://github.com/open-meteo/weather-map-layer/issues/106)) ([a398cdf](https://github.com/open-meteo/weather-map-layer/commit/a398cdfbc3a188ab3c43e85cf9d1351ad369031a))
 * Change readme examples to capture api ([7c0b06a](https://github.com/open-meteo/weather-map-layer/commit/7c0b06af6930aa1142a8bbc4f527f3fb57857dce))
 
 ## [0.0.8](https://github.com/open-meteo/weather-map-layer/compare/v0.0.7...v0.0.8) (2025-12-02)
@@ -359,14 +321,10 @@
 
 ### Bug Fixes
 
-* add cooldown for dependabot ([72e9be3](https://github.com/open-meteo/weather-map-layer/commit/72e9be390822cec75f82d43252f6c820e21be656))
 * allow 3 point interpolation ([506972a](https://github.com/open-meteo/weather-map-layer/commit/506972af553aeaa3d8e96e73afa8ef61d3ce7568))
 * allow 3 point interpolation ([01f4f8b](https://github.com/open-meteo/weather-map-layer/commit/01f4f8b97d43834ae4eb504e03082f49dfe1a2ee))
 * arrows with partials ([b47dc63](https://github.com/open-meteo/weather-map-layer/commit/b47dc63177354a34fe2bd118a61ac84fd2dbd5b4))
 * broken link in Readme ([48dc374](https://github.com/open-meteo/weather-map-layer/commit/48dc37413bd8593fa0b69255e34ee2917ff36765))
-* bump actions/checkout from 5 to 6 ([#94](https://github.com/open-meteo/weather-map-layer/issues/94)) ([6a57852](https://github.com/open-meteo/weather-map-layer/commit/6a5785271743fdce3219193665a50810df6ab4e1))
-* bump the openmeteo group with 2 updates ([d5d4d6e](https://github.com/open-meteo/weather-map-layer/commit/d5d4d6ee9030eaff3ba4daaaf8a7e55cd7253ca1))
-* bump the openmeteo group with 2 updates ([9c94901](https://github.com/open-meteo/weather-map-layer/commit/9c9490133b5f697ec1f250473539d50975da5585))
 * OMUrl path in examples outdated ([c520b03](https://github.com/open-meteo/weather-map-layer/commit/c520b030342a7c92ee07fe87c8e34f91db720816))
 * rename workflow ([d28db6a](https://github.com/open-meteo/weather-map-layer/commit/d28db6a77065fbabfa30e0bb9d48083a79a4bcb1))
 * small ellaboration vector sources readme ([0d47c73](https://github.com/open-meteo/weather-map-layer/commit/0d47c737471d1b859b54f5023bfaa8eaf23f7aa5))
@@ -382,8 +340,6 @@
 
 ### Bug Fixes
 
-* bump the openmeteo group with 3 updates ([50c5bdf](https://github.com/open-meteo/weather-map-layer/commit/50c5bdf0c0ea72e006cec41a21286b9a2345b525))
-* bump the openmeteo group with 3 updates ([71efdce](https://github.com/open-meteo/weather-map-layer/commit/71efdce800cf3ecb00a8cd3bf25ea4d7f7f02a2c))
 * ranges ([102570a](https://github.com/open-meteo/weather-map-layer/commit/102570adc386ecc5e79f4421342f40c2f12ab40a))
 * reenable minify ([9fe90d0](https://github.com/open-meteo/weather-map-layer/commit/9fe90d079902258852d1271ac63fc279467c640e))
 
@@ -400,8 +356,6 @@
 ### Bug Fixes
 
 * add marker for all examples and catch all in config ([f8c9b5a](https://github.com/open-meteo/weather-map-layer/commit/f8c9b5a257ed92be9d3b97a6666794428f8361fb))
-* bump the openmeteo group with 4 updates ([5ee2e00](https://github.com/open-meteo/weather-map-layer/commit/5ee2e00fab73db820655db97ad9e777f84987d4b))
-* bump the openmeteo group with 4 updates ([8b4bd12](https://github.com/open-meteo/weather-map-layer/commit/8b4bd12d4cf42db8076a8c47fbe59541c7955c29))
 * comment wrap for readme ([2efc058](https://github.com/open-meteo/weather-map-layer/commit/2efc058ef648c170fdf04a2c537b431a6822cca6))
 * explicit defintions in extra files release please ([4bae205](https://github.com/open-meteo/weather-map-layer/commit/4bae205c3378b94e7b47840dc5debab35508dd6e))
 * link in readme is not correct ([#71](https://github.com/open-meteo/weather-map-layer/issues/71)) ([4a81823](https://github.com/open-meteo/weather-map-layer/commit/4a81823ee909b21e4a1a20f9495c86e974058dc8))
@@ -430,8 +384,6 @@
 
 ### Bug Fixes
 
-- bump the openmeteo group with 2 updates ([bab5e70](https://github.com/open-meteo/weather-map-layer/commit/bab5e70eda3c1627f6545290a8c23d0537c9d5f5))
-- bump the openmeteo group with 2 updates ([312896d](https://github.com/open-meteo/weather-map-layer/commit/312896dd74efac24b9d956348ff00d08ae523791))
 - detached buffer during contouring in worker ([64224f6](https://github.com/open-meteo/weather-map-layer/commit/64224f67b37f18a5ed0de30841948dd549221ba9))
 - detached buffer during contouring in worker ([b2d2eaf](https://github.com/open-meteo/weather-map-layer/commit/b2d2eafd4158614a30829c9cf15b67e5ff9500c0))
 - inconsistent colorscales between chrome and firefox ([3eac2e2](https://github.com/open-meteo/weather-map-layer/commit/3eac2e2c08c943f91a4cb50d488fb1365993f8ff))
@@ -468,14 +420,6 @@
 
 - add test workflow ([3308b28](https://github.com/open-meteo/weather-map-layer/commit/3308b2876af2edabcc464bc199c0b7018c6031f7))
 - Arrow with offscreen canvas ([453bed1](https://github.com/open-meteo/weather-map-layer/commit/453bed1644859a05d361202e2d7c5f73a172ac97))
-- bump actions/checkout from 4 to 5 ([fab2e3d](https://github.com/open-meteo/weather-map-layer/commit/fab2e3d825e6359aab1049ac91688a0600eb92f6))
-- bump actions/checkout from 4 to 5 ([72fbf84](https://github.com/open-meteo/weather-map-layer/commit/72fbf8428ba2527757c435bee53267f822dd0ee3))
-- bump actions/setup-node from 4 to 6 ([b6ad5d6](https://github.com/open-meteo/weather-map-layer/commit/b6ad5d6f12e1396206999a2237167b62e47968d9))
-- bump actions/setup-node from 4 to 6 ([229bf76](https://github.com/open-meteo/weather-map-layer/commit/229bf76759301c655d1a0f5a37cfa61eea7b9033))
-- bump actions/setup-node from 5 to 6 ([7f43162](https://github.com/open-meteo/weather-map-layer/commit/7f43162c407e8455a6d909eec9040bc146853c2c))
-- bump actions/setup-node from 5 to 6 ([292cff1](https://github.com/open-meteo/weather-map-layer/commit/292cff163ae3586c15fcd8adb69fc79a23c758c3))
-- bump amannn/action-semantic-pull-request from 5.5.3 to 6.1.1 ([8c54ec8](https://github.com/open-meteo/weather-map-layer/commit/8c54ec8d6bf1c4e1f25cf67562f908d690946a71))
-- bump amannn/action-semantic-pull-request from 5.5.3 to 6.1.1 ([407c4bd](https://github.com/open-meteo/weather-map-layer/commit/407c4bd582e97cd1db47bc02549538d2c0d5884e))
 - Expose all functions ([740060f](https://github.com/open-meteo/weather-map-layer/commit/740060f5319e63cc9729d6d4b37bec563c1565c3))
 - fastAtan2 special values ([e0ce642](https://github.com/open-meteo/weather-map-layer/commit/e0ce64221ff6e110ccdccc0c106155807f2051f4))
 - initial release version is 0.0.1 ([8bb0824](https://github.com/open-meteo/weather-map-layer/commit/8bb08244f35053b9839269d439e71f16461aa57c))
