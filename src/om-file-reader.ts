@@ -91,15 +91,16 @@ export const defaultFileReaderConfig: Required<
 
 /**
  * Convenience class for reading from OM-files implementing some utility
- * conversions during reading. A URL naming a GRIB index file (`.idx`) is read
- * from the indexed GRIB2 file instead, through the same derivation rules.
+ * conversions during reading. A URL naming a GRIB index file (`.idx` or
+ * `.index`) is read from the indexed GRIB2 file instead, through the same
+ * derivation rules.
  */
 export class WeatherMapLayerFileReader {
 	readonly cache: BlockCache;
 	readonly config: Required<Omit<FileReaderConfig, 'cache'>>;
 	/** Memoizes one backend per URL, so repeat reads skip the HEAD request. */
 	private readonly backendPool: OmHttpBackendPool;
-	/** Reads the `.idx` URLs; holds its own inventory and field caches. */
+	/** Reads the GRIB index URLs; holds its own inventory and field caches. */
 	readonly gribReader: GribFileReader;
 
 	constructor(config: FileReaderConfig = {}) {
@@ -263,7 +264,7 @@ export class WeatherMapLayerFileReader {
 	 * and direction. Selecting the file and reading from it is a single atomic
 	 * step, so concurrent reads of different files cannot interleave.
 	 *
-	 * @param omUrl The .om file URL to read from, or the `.idx` URL of an indexed GRIB2 file.
+	 * @param omUrl The .om file URL to read from, or the index URL of an indexed GRIB2 file.
 	 * @param variable The variable to read.
 	 * @param ranges The ranges to read. If null, all dimensions are read.
 	 * @param signal Optional AbortSignal
