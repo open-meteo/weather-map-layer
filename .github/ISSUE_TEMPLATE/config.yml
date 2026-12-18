@@ -1,0 +1,6 @@
+# The blank form stays available: not everything is a bug or a feature.
+blank_issues_enabled: true
+contact_links:
+  - name: Open-Meteo Maps
+    url: https://github.com/open-meteo/maps/issues/new/choose
+    about: The problem is in the interface of maps.open-meteo.com (menus, settings, time selector) and not in how the weather is drawn? Report it in the app's repository.
