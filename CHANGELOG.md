@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.5](https://github.com/open-meteo/weather-map-layer/compare/v0.3.4...v0.3.5) (2026-12-18)
+
+
+### Bug Fixes
+
+* replace hrrr with the rrfs domains in the gfs seamless ([#408](https://github.com/open-meteo/weather-map-layer/issues/408)) ([13595fb](https://github.com/open-meteo/weather-map-layer/commit/13595fb2b71341b6ad09f35fa6e50976db84bdde))
+
 ## [0.3.4](https://github.com/open-meteo/weather-map-layer/compare/v0.3.3...v0.3.4) (2026-12-17)
 
 
