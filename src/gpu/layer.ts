@@ -256,6 +256,12 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private current: PlainFrame | undefined;
 	private previous: Pick<PlainFrame, 'values' | 'gridUniforms'> | undefined;
 	private fadeStart = 0;
+	/**
+	 * Blend factor of a pair held by setUrlPair (0 = first URL, 1 = second).
+	 * While set it replaces the fade timer and `previous` stays loaded;
+	 * undefined = timed blends.
+	 */
+	private heldMix: number | undefined;
 
 	private seamless: SeamlessFrame | undefined;
 	/**
@@ -420,6 +426,42 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 * for the whole composite.
 	 */
 	async prepareUrl(omUrl: string, signal?: AbortSignal): Promise<(() => void) | null> {
+		return this.prepare(omUrl, signal);
+	}
+
+	/**
+	 * Holds the layer between two timesteps: every pixel shows the data values
+	 * of `fromUrl` and `toUrl` mixed by `factor` (0 = `fromUrl`, 1 = `toUrl`)
+	 * until the next setUrl/setUrlPair. Both URLs must be the same variable on
+	 * the same grid; seamless composite domains are not supported. Move within
+	 * the pair with `setBlendFactor`, and call this again (same URLs are fine)
+	 * after significant viewport changes, like `setUrl`.
+	 *
+	 * The result is a linear blend of two model timesteps, not a forecast of
+	 * its own: a moving feature fades between its two positions.
+	 */
+	async setUrlPair(
+		fromUrl: string,
+		toUrl: string,
+		factor: number,
+		signal?: AbortSignal
+	): Promise<void> {
+		const commit = await this.prepare(toUrl, signal, { fromUrl, factor });
+		commit?.();
+	}
+
+	/** Moves the pair held by `setUrlPair`: 0 shows its first URL, 1 its second. */
+	setBlendFactor(factor: number): void {
+		if (this.heldMix === undefined) return;
+		this.heldMix = Math.min(1, Math.max(0, factor));
+		this.map?.triggerRepaint();
+	}
+
+	private async prepare(
+		omUrl: string,
+		signal?: AbortSignal,
+		held?: { fromUrl: string; factor: number }
+	): Promise<(() => void) | null> {
 		const sequence = ++this.loadSequence;
 
 		const url = await normalizeUrl(omUrl, this.settings.domainOptions);
@@ -427,6 +469,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		if (sequence !== this.loadSequence) return null; // superseded by a newer setUrl
 
 		if (isSeamlessDomain(request.dataOptions.domain)) {
+			if (held) throw new Error('gpu: setUrlPair does not support seamless domains');
 			const renderOptions = request.renderOptions;
 			const frame: SeamlessFrame = {
 				domain: request.dataOptions.domain,
@@ -490,6 +533,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				}
 				this.current = undefined;
 				this.previous = undefined;
+				this.heldMix = undefined;
 				this.seamless = frame;
 				if (this.pendingSeamless === frame) this.pendingSeamless = undefined;
 				this.arrowGeneration++;
@@ -497,7 +541,13 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			};
 		}
 
-		const loaded = await loadOmUrl(omUrl, this.settings, signal);
+		// A held pair loads both timesteps on the exact current crop: a larger
+		// cached crop reused for one of them would break the geometry equality
+		// the value blend needs.
+		const [loaded, fromLoaded] = await Promise.all([
+			loadOmUrl(omUrl, this.settings, signal, held !== undefined),
+			held ? loadOmUrl(held.fromUrl, this.settings, signal, true) : undefined
+		]);
 		if (sequence !== this.loadSequence) return null;
 
 		const values = loaded.data.values;
@@ -516,6 +566,22 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		);
 		const renderOptions = loaded.request.renderOptions;
 
+		// First timestep of a held pair: the blend origin until the next commit.
+		let from: Pick<PlainFrame, 'values' | 'directions' | 'sampler'> | undefined;
+		if (fromLoaded) {
+			const fromSignature = WeatherGpuLayer.frameSignature(
+				computeGridUniforms(fromLoaded.domain.grid, fromLoaded.ranges),
+				fromLoaded.request.dataOptions.variable,
+				fromLoaded.domain.value
+			);
+			if (!fromLoaded.data.values || fromSignature !== gridSignature) {
+				throw new Error(
+					'gpu: setUrlPair needs two timesteps of the same variable on the same grid'
+				);
+			}
+			from = { values: fromLoaded.data.values, directions: fromLoaded.data.directions };
+		}
+
 		// The same per-point sampling the tile worker uses: magnitude with the
 		// selected method, direction blended circularly.
 		const directions = loaded.data.directions;
@@ -523,10 +589,14 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		if (directions) {
 			const grid = GridFactory.create(loaded.domain.grid, loaded.ranges);
 			const interpolation = renderOptions.interpolation;
-			sampler = (lat, lon) => ({
-				value: grid.getInterpolatedValue(values, lat, lon, interpolation),
-				direction: grid.getLinearInterpolatedDirection(directions, lat, lon)
-			});
+			const samplerOf =
+				(v: Float32Array, d: Float32Array): ArrowSampler =>
+				(lat, lon) => ({
+					value: grid.getInterpolatedValue(v, lat, lon, interpolation),
+					direction: grid.getLinearInterpolatedDirection(d, lat, lon)
+				});
+			sampler = samplerOf(values, directions);
+			if (from?.directions) from.sampler = samplerOf(from.values, from.directions);
 		}
 
 		const frame: PlainFrame = {
@@ -561,6 +631,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				await this.renderer.warmValueTexture(directions, g.nx, g.ny);
 				if (sequence !== this.loadSequence) return null;
 			}
+			if (from) {
+				await this.renderer.warmValueTexture(from.values, g.nx, g.ny);
+				if (sequence !== this.loadSequence) return null;
+			}
 		}
 
 		// A viewport-crop change cannot blend against the shown frame directly:
@@ -569,7 +643,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		// the commit can morph values on the new geometry instead of dissolving.
 		let recropped: Float32Array | undefined;
 		const shown = this.current;
-		if (shown && this.fadeMs > 0 && shown.gridSignature !== frame.gridSignature) {
+		if (!from && shown && this.fadeMs > 0 && shown.gridSignature !== frame.gridSignature) {
 			try {
 				// exactCrop: on zoom-in the shown URL's state still holds its old,
 				// larger crop and included-bounds reuse would hand that back — the
@@ -599,8 +673,24 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (sequence !== this.loadSequence) return;
 			// Same variable + grid geometry -> blend the data values of old and new
 			// frame in the shader. Anything else swaps instantly.
-			if (this.current && this.fadeMs > 0 && this.current.gridSignature === frame.gridSignature) {
-				if (frame.values === this.current.values) {
+			if (from) {
+				// Held pair: its first timestep is the blend origin and the factor
+				// replaces the fade timer. The neighbouring pair or a re-crop swaps
+				// in place; another variable or domain dissolves.
+				if (this.current?.dataKey !== frame.dataKey) this.beginCrossfade();
+				this.previous = { values: from.values, gridUniforms: frame.gridUniforms };
+				this.arrowPrevSampler = from.sampler;
+				this.particlePrev = from.directions
+					? { values: from.values, directions: from.directions }
+					: undefined;
+			} else if (
+				this.current &&
+				this.fadeMs > 0 &&
+				this.current.gridSignature === frame.gridSignature
+			) {
+				// A held pair always morphs on to the committed frame, from its
+				// blend on screen, even when that frame is its second timestep.
+				if (frame.values === this.current.values && this.heldMix === undefined) {
 					// Same data re-committed (e.g. a viewport refresh after moveend):
 					// keep the in-flight blend state instead of snapping the morph,
 					// and still adopt the frame's fresh render options.
@@ -643,6 +733,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				this.beginCrossfade();
 			}
 
+			this.heldMix = held ? Math.min(1, Math.max(0, held.factor)) : undefined;
 			this.seamless = undefined;
 			this.pendingSeamless = undefined;
 			this.current = frame;
@@ -670,6 +761,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		return `${geometryKey(gridUniforms)}|${JSON.stringify(variable)}|${domainValue}`;
 	}
 
+	/** Progress 0..1 of the temporal blend: a held pair's factor, else the fade timer. */
+	private blendMix(): number {
+		return this.heldMix ?? Math.min(1, (performance.now() - this.fadeStart) / this.fadeMs);
+	}
+
 	/**
 	 * The field currently on screen mid-blend (CPU lerp of previous into
 	 * current), or undefined when no blend is in flight. A commit landing
@@ -677,8 +773,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 */
 	private blendSnapshot(): Float32Array | undefined {
 		if (!this.previous || !this.current || this.fadeMs <= 0) return undefined;
-		const mix = (performance.now() - this.fadeStart) / this.fadeMs;
-		if (mix <= 0 || mix >= 1) return undefined;
+		const mix = this.blendMix();
+		// A held pair can rest at 0, where the screen shows its first timestep.
+		if (mix >= 1 || (mix <= 0 && this.heldMix === undefined)) return undefined;
 		const from = this.previous.values;
 		const to = this.current.values;
 		if (from.length !== to.length) return undefined;
@@ -1150,12 +1247,13 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		let mix = 1;
 		let prevTexture: WebGLTexture | undefined;
 		if (!still && this.previous) {
-			mix = Math.min(1, (performance.now() - this.fadeStart) / this.fadeMs);
+			mix = this.blendMix();
+			const held = this.heldMix !== undefined;
 			if (mix < 1) {
 				const prev = this.previous.gridUniforms;
 				prevTexture = renderer.getValueTexture(this.previous.values, prev.nx, prev.ny);
-				this.map!.triggerRepaint(); // keep animating the blend
-			} else {
+				if (!held) this.map!.triggerRepaint(); // keep animating the blend
+			} else if (!held) {
 				this.previous = undefined;
 				this.arrowPrevSampler = undefined;
 				this.particlePrev = undefined;

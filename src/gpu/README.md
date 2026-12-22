@@ -42,6 +42,12 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   mixes the _data values_ in-shader (`mix(prev, next, t)`), real temporal
   interpolation rather than an alpha fade of two rendered frames. A variable
   or domain switch dissolves instead (opacity-compensated crossfade).
+- **Holding between two timesteps**: `setUrlPair(fromUrl, toUrl, factor)`
+  loads two timesteps of the same variable and grid and keeps the layer at
+  `mix(from, to, factor)`; `setBlendFactor(factor)` then moves it without
+  loading anything, so a time slider can stop anywhere in between. This is a
+  linear blend of the two fields, not a forecast for that time: a moving
+  shower fades between its two positions instead of travelling.
 - **No stale tiles**: zoom/pan re-evaluates every pixel each frame.
 - **prepareUrl/commit**: the load resolves to a commit callback so a host can
   prepare several layers and commit them in the same frame; `setUrl` is
@@ -121,6 +127,7 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
 
 ## Known gaps
 
+- `setUrlPair` only takes single domains; a seamless composite rejects it.
 - Banded (non-blend) colour scales sample a 2048-texel LUT with NEAREST, so
   band edges are quantised to `range/2048`; visually identical in practice,
   but an exact in-shader breakpoint search is the precise fix.
