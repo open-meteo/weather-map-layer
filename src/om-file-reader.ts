@@ -113,7 +113,7 @@ export class WeatherMapLayerFileReader {
 		};
 
 		// Use the injected cache, or fall back to an in-memory LRU cache
-		this.cache = config.cache ?? new LruBlockCache(64 * 1024, 128);
+		this.cache = config.cache ?? new LruBlockCache(32 * 1024, 256);
 
 		this.backendPool = new OmHttpBackendPool({
 			backendOptions: {
