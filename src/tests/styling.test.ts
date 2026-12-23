@@ -74,9 +74,9 @@ describe('getColor', () => {
 });
 
 describe('getColorScale', () => {
-	test.each([false, true])('runoff uses a depth scale (dark mode: %s)', (darkMode) => {
+	test.each([false, true])('runoff uses an hourly depth scale (dark mode: %s)', (darkMode) => {
 		const runoff = getColorScale('runoff', darkMode);
-		expect(runoff.unit).toBe('mm');
+		expect(runoff.unit).toBe('mm/h');
 		expect(getColor(runoff, 0, false)[3]).toBe(0);
 		expect(getColor(runoff, 0.1, false)[3]).toBeGreaterThan(0);
 		expect(getColor(runoff, 10, false)).not.toEqual(getColor(runoff, 0.1, false));

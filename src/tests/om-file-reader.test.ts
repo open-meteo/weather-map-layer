@@ -383,6 +383,17 @@ describe('precipitation as an hourly rate', () => {
 		expect(data.scaleFactor).toBe(30);
 	});
 
+	it('divides runoff, which is stored as the same kind of sum', async () => {
+		file.set('runoff', new FakeVariable([1.5], 10));
+
+		const data = await createReader().readVariable('file.om', 'runoff', null, undefined, {
+			deltaTimeHours: 3
+		});
+
+		expect(data.values?.[0]).toBeCloseTo(0.5);
+		expect(data.scaleFactor).toBe(30);
+	});
+
 	it('divides a derived member of the family after its rule', async () => {
 		file.set('precipitation', new FakeVariable([6], 10));
 		file.set('snowfall_water_equivalent', new FakeVariable([3], 10));

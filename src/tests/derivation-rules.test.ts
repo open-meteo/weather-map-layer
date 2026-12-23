@@ -86,13 +86,14 @@ describe('variableAvailable', () => {
 });
 
 describe('variableUsesDeltaTime', () => {
-	it('is true for the precipitation family and its ensemble statistics', () => {
+	it('is true for the precipitation family, runoff and their ensemble statistics', () => {
 		for (const variable of [
 			'precipitation',
 			'rain',
 			'showers',
 			'snowfall',
 			'snowfall_water_equivalent',
+			'runoff',
 			'precipitation_mean',
 			'showers_spread'
 		]) {
