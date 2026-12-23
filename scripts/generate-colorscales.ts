@@ -388,18 +388,19 @@ const colorScaleDefinitions: Record<string, ColorScaleDefinition> = {
 		]
 	},
 	runoff: {
-		unit: 'mm',
-		// Runoff is an accumulated depth. Use finer bands for smaller amounts.
-		breakpoints: [0, 0.1, 0.2, 0.5, 1, 2, 4, 6, 10, 15, 25],
+		unit: 'mm/h',
+		// Read per hour, like precipitation. Finer bands for smaller amounts:
+		// most land sheds a few hundredths of a millimetre an hour.
+		breakpoints: [0, 0.03, 0.06, 0.15, 0.3, 0.6, 1.2, 2, 3, 5, 8],
 		colorSegments: [
-			{ range: [0, 1], colors: ['#c8f0ff', '#51c7eb'] }, // pale cyan to cyan
-			{ range: [1, 6], colors: ['#51c7eb', '#3479de'] }, // cyan to blue
-			{ range: [6, 25], colors: ['#3479de', '#5143a8'] } // blue to indigo
+			{ range: [0, 0.3], colors: ['#c8f0ff', '#51c7eb'] }, // pale cyan to cyan
+			{ range: [0.3, 2], colors: ['#51c7eb', '#3479de'] }, // cyan to blue
+			{ range: [2, 8], colors: ['#3479de', '#5143a8'] } // blue to indigo
 		],
 		opacitySegments: [
-			{ range: [0, 0.1], opacity: [0, 0.45] },
-			{ range: [0.1, 2], opacity: [0.45, 0.85] },
-			{ range: [2, 25], opacity: [0.85, 1] }
+			{ range: [0, 0.03], opacity: [0, 0.45] },
+			{ range: [0.03, 0.6], opacity: [0.45, 0.85] },
+			{ range: [0.6, 8], opacity: [0.85, 1] }
 		]
 	},
 	shortwave: {

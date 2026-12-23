@@ -144,13 +144,13 @@ export const variableSupportsBarbs = (
 ): boolean => findDerivationRule(variable, rules)?.provides.barbs ?? false;
 
 /**
- * The precipitation family the files store as sums over each time step, with
- * the ensemble mean and spread of those sums. The reader always returns them
- * per hour, stored or derived, so a series of maps reads the same across a
- * model's hourly, 3-hourly and 6-hourly steps.
+ * The precipitation family and runoff, which the files store as sums over
+ * each time step, with the ensemble mean and spread of those sums. The reader
+ * always returns them per hour, stored or derived, so a series of maps reads
+ * the same across a model's hourly, 3-hourly and 6-hourly steps.
  */
 const ACCUMULATED =
-	/^(?:precipitation|rain|showers|snowfall|snowfall_water_equivalent)(?:_mean|_spread)?$/;
+	/^(?:precipitation|rain|showers|snowfall|snowfall_water_equivalent|runoff)(?:_mean|_spread)?$/;
 
 /** Whether the reader turns `variable` from a per-step sum into an hourly rate. */
 export const variableIsAccumulated = (variable: string): boolean => ACCUMULATED.test(variable);
