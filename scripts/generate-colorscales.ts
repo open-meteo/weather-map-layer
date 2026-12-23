@@ -387,6 +387,21 @@ const colorScaleDefinitions: Record<string, ColorScaleDefinition> = {
 			{ range: [65, 100], opacity: [1, 1], easing: 'linear' }
 		]
 	},
+	runoff: {
+		unit: 'mm',
+		// Runoff is an accumulated depth. Use finer bands for smaller amounts.
+		breakpoints: [0, 0.1, 0.2, 0.5, 1, 2, 4, 6, 10, 15, 25],
+		colorSegments: [
+			{ range: [0, 1], colors: ['#c8f0ff', '#51c7eb'] }, // pale cyan to cyan
+			{ range: [1, 6], colors: ['#51c7eb', '#3479de'] }, // cyan to blue
+			{ range: [6, 25], colors: ['#3479de', '#5143a8'] } // blue to indigo
+		],
+		opacitySegments: [
+			{ range: [0, 0.1], opacity: [0, 0.45] },
+			{ range: [0.1, 2], opacity: [0.45, 0.85] },
+			{ range: [2, 25], opacity: [0.85, 1] }
+		]
+	},
 	shortwave: {
 		unit: 'W/m²',
 		breakpoints: [
