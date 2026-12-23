@@ -303,6 +303,23 @@ const colorScaleDefinitions: Record<string, ColorScaleDefinition> = {
 		],
 		opacitySegments: [{ range: [4600, 6000], opacity: [0.7, 0.7], easing: 'linear' }]
 	},
+	// Lifted Index (dimensionless atmospheric stability): negative values mean
+	// instability and thunderstorm potential, ramping from green/yellow near 0
+	// to red/purple below -6. Stable positive values fade to transparent.
+	lifted_index: {
+		unit: '',
+		breakpoints: [-10, -8, -6, -4, -2, -1, 0, 1, 2, 4],
+		colorSegments: [
+			{ range: [-10, -6], colors: ['#800080', '#ff0000'] },
+			{ range: [-6, -2], colors: ['#ff0000', '#ffa500', '#ffff00'] },
+			{ range: [-2, 4], colors: ['#ffff00', '#008000', '#72e8a5'] }
+		],
+		opacitySegments: [
+			{ range: [-10, -4], opacity: [1, 0.95], easing: 'linear' },
+			{ range: [-4, 0], opacity: [0.95, 0.6], easing: 'linear' },
+			{ range: [0, 4], opacity: [0.6, 0], easing: 'linear' }
+		]
+	},
 	// Ocean surface currents: most open-ocean flow sits below 0.3 m/s, the
 	// western boundary currents (Gulf Stream, Kuroshio, Agulhas) reach ~2-2.5.
 	// The wind ramp's colour language, compressed onto that range, with fine

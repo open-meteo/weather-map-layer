@@ -88,4 +88,13 @@ describe('getColorScale', () => {
 		expect(scale.type).toBe('breakpoint');
 		if (scale.type === 'breakpoint') expect(scale.breakpoints[0]).toBe(0);
 	});
+
+	test('lifted_index resolves to a dimensionless stability scale', () => {
+		const li = getColorScale('lifted_index', false);
+		expect(li.unit).toBe('');
+		expect(li.type).toBe('breakpoint');
+		expect(getColor(li, 5, false)[3]).toBe(0);
+		expect(getColor(li, -2, false)[3]).toBeGreaterThan(0);
+		expect(getColor(li, -8, false)).not.toEqual(getColor(li, -2, false));
+	});
 });
