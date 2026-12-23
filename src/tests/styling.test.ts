@@ -88,4 +88,13 @@ describe('getColorScale', () => {
 		expect(scale.type).toBe('breakpoint');
 		if (scale.type === 'breakpoint') expect(scale.breakpoints[0]).toBe(0);
 	});
+
+	test('k_index resolves to a dimensionless convective potential scale', () => {
+		const kIndex = getColorScale('k_index', false);
+		expect(kIndex.unit).toBe('');
+		expect(kIndex.type).toBe('breakpoint');
+		expect(getColor(kIndex, 10, false)[3]).toBe(0);
+		expect(getColor(kIndex, 25, false)[3]).toBeGreaterThan(0);
+		expect(getColor(kIndex, 42, false)).not.toEqual(getColor(kIndex, 25, false));
+	});
 });

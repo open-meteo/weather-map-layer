@@ -303,6 +303,24 @@ const colorScaleDefinitions: Record<string, ColorScaleDefinition> = {
 		],
 		opacitySegments: [{ range: [4600, 6000], opacity: [0.7, 0.7], easing: 'linear' }]
 	},
+	// George's K-Index (dimensionless thunderstorm potential): values at or
+	// below 15 carry little risk and stay transparent, ramping from green
+	// (isolated) through yellow and orange to dark red above 40 (high potential).
+	k_index: {
+		unit: '',
+		breakpoints: [15, 18, 20, 22, 25, 28, 30, 32, 35, 38, 40, 42, 45],
+		colorSegments: [
+			{ range: [15, 25], colors: ['#72e8a5', '#008000'] },
+			{ range: [25, 32], colors: ['#008000', '#ffff00'] },
+			{ range: [32, 38], colors: ['#ffff00', '#ffa500', '#ff0000'] },
+			{ range: [38, 45], colors: ['#ff0000', '#93001a'] }
+		],
+		opacitySegments: [
+			{ range: [15, 20], opacity: [0, 0.5], easing: 'linear' },
+			{ range: [20, 30], opacity: [0.5, 0.9], easing: 'linear' },
+			{ range: [30, 45], opacity: [0.9, 1], easing: 'linear' }
+		]
+	},
 	// Ocean surface currents: most open-ocean flow sits below 0.3 m/s, the
 	// western boundary currents (Gulf Stream, Kuroshio, Agulhas) reach ~2-2.5.
 	// The wind ramp's colour language, compressed onto that range, with fine
