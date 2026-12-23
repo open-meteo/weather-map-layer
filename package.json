@@ -56,7 +56,7 @@
 		"serve": "concurrently --kill-others \"npm run dev\" \"node scripts/serve-examples.js\""
 	},
 	"devDependencies": {
-		"@trivago/prettier-plugin-sort-imports": "^6.0.0",
+		"@trivago/prettier-plugin-sort-imports": "^7.0.0",
 		"@types/d3-interpolate": "^3.0.4",
 		"@types/geojson": "^7946.0.16",
 		"@types/node": "^26.0.0",
