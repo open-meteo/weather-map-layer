@@ -116,6 +116,37 @@ describe('cell centres', () => {
 		await expect(decodeCellCentres(globalFile)).rejects.toThrow(/Not a cell centres file/);
 	});
 
+	test('a grid that repeats around the poles is stored against its own rotation', async () => {
+		// One fifth of the globe, numbered five times over, each turned by 72
+		// degrees. A sector is longer than the 32 KiB deflate looks back, as on
+		// the real grids, so deflate does not find the repetition itself.
+		let state = 20261224;
+		// mulberry32: the generator above repeats too soon for this many points
+		const uniform = () => {
+			state = (state + 0x6d2b79f5) | 0;
+			let t = Math.imul(state ^ (state >>> 15), 1 | state);
+			t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+			return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+		};
+		const sector: Array<[number, number]> = Array.from({ length: 40000 }, () => [
+			(Math.asin(2 * uniform() - 1) * 180) / Math.PI,
+			uniform() * 72 - 36
+		]);
+		const points = [0, 1, 2, 3, 4].flatMap((turn) =>
+			sector.map(([lat, lon]): [number, number] => [lat, ((lon + 72 * turn + 540) % 360) - 180])
+		);
+		const centres = centresOf(points, 40, true);
+		const deflate = (bytes: Uint8Array) => deflateRawSync(bytes);
+		const plain = encodeCellCentres(centres, deflate);
+		const rotated = encodeCellCentres(centres, deflate, sector.length);
+		expect(rotated.byteLength).toBeLessThan(plain.byteLength / 4);
+		expect(await decodeCellCentres(rotated.buffer)).toEqual(centres);
+		// a period the grid does not repeat with costs nothing: every run stays as it was
+		const unrelated = encodeCellCentres(centres, deflate, 33333);
+		expect(unrelated.byteLength).toBeLessThan(plain.byteLength + 20);
+		expect(await decodeCellCentres(unrelated.buffer)).toEqual(centres);
+	});
+
 	test.each([
 		['a global grid', globalPoints, 40, true],
 		['a limited-area grid', latticePoints, 720, false],

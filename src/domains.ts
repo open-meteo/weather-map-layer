@@ -144,7 +144,7 @@ const CHMI_ALADIN_CENTRAL_EUROPE_2KM_GRID: GridData = {
 // order, shared by every domain written on the same mesh. Their cells are
 // located through their centres, one file per grid on the static assets host
 // (written by scripts/generate-native-grids.ts, named after DWD's grid number).
-const NATIVE_GRIDS = 'https://static-assets.open-meteo.com/map-assets/native-grids/v1';
+const NATIVE_GRIDS = 'https://static-assets.open-meteo.com/map-assets/native-grids/v2';
 
 // DWD grid 26 (R3B07, 13 km)
 const DWD_ICON_GLOBAL_NATIVE_GRID: GridData = {

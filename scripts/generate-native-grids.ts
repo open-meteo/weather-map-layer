@@ -6,9 +6,9 @@
  * The source is the cell index the backend keeps next to each domain for the
  * API's point lookup (`data/<domain>/static/grid.bin`, format LATBAND1). It
  * holds every cell centre as a float32 unit vector with its cell index. This
- * script reads them back into the model's cell order and writes them as
- * differences between consecutive cells, at a metre's precision: about an
- * eighth of the index's size.
+ * script reads them back into the model's cell order and writes them as small
+ * differences, at a metre's precision: about an eighth of the index's size
+ * for a limited-area grid, and a 27th for the global one, which repeats itself.
  *
  * One file is written per grid, named after the `geometry` URL of the domains
  * drawn on it, so several domains share a file (ICON and AICON global, the D2
@@ -58,6 +58,8 @@ const readBackendIndex = (file: ArrayBuffer): CellCentres => {
 		// asin of the normalised z: float32 vectors are not exactly unit length
 		lat[id] = Math.round(((Math.asin(z / Math.hypot(x, y, z)) * 180) / Math.PI) * SCALE);
 		lon[id] = Math.round(((Math.atan2(y, x) * 180) / Math.PI) * SCALE);
+		// one name for the antimeridian, the one a decoded file gives it
+		if (lon[id] === -180 * SCALE) lon[id] = 180 * SCALE;
 	}
 	return { scale: SCALE, bandCount, global, lat, lon };
 };
@@ -123,7 +125,15 @@ for (const [geometry, domain] of sources) {
 	if (!response.ok) throw new Error(`${domain}: grid.bin answered ${response.status}`);
 	const source = await response.arrayBuffer();
 	const centres = readBackendIndex(source);
-	const file = encodeCellCentres(centres, (bytes) => deflateRawSync(bytes, { level: 9 }));
+	const deflate = (bytes: Uint8Array) => deflateRawSync(bytes, { level: 9 });
+	let file = encodeCellCentres(centres, deflate);
+	// A global ICON grid numbers its cells through the 20 triangles of the
+	// icosahedron, most of them a rotation of the one before
+	const triangle = centres.lat.length / 20;
+	if (centres.global && Number.isInteger(triangle)) {
+		const rotated = encodeCellCentres(centres, deflate, triangle);
+		if (rotated.byteLength < file.byteLength) file = rotated;
+	}
 	const name = basename(new URL(geometry).pathname);
 	writeFileSync(join(output, name), file);
 	const megabytes = (bytes: number) => `${(bytes / 1e6).toFixed(2)} MB`;

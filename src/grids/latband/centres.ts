@@ -7,17 +7,25 @@
 // centres alone, in the model's cell order, and rebuilds the buckets itself,
 // with the same band count, so map and API still bucket a coordinate alike.
 //
-// Layout (little endian): a 24-byte header [magic 'CELLCTR1', count u32,
-// scale u32, bandCount u32, global u32], then a raw deflate stream of
+// Layout (little endian): a 28-byte header [magic 'CELLCTR2', count u32,
+// scale u32, bandCount u32, global u32, period u32], one mode byte per run of
+// `period` cells (none if period is 0), then a raw deflate stream of
 // 2 x count int32, stored as four byte planes (every value's lowest byte
-// first): all latitudes, then all longitudes, in 1/scale degrees, each as the
-// difference to the cell before it. Neighbouring cells follow each other in
-// the model's order, so the differences are small and their upper bytes
-// mostly zero: about 3 bytes per cell at a metre's precision.
+// first): all latitudes, then all longitudes, in 1/scale degrees.
+//
+// A value is stored as a difference that is small, so that its upper bytes are
+// mostly zero. By default (mode 0) that is the difference to the cell before
+// it: neighbouring cells follow each other in the model's order, which packs
+// to about 3 bytes per cell at a metre's precision. A global grid also repeats
+// itself: its cells are numbered through the 20 triangles of an icosahedron,
+// and four of every five are the triangle before them turned by 72 degrees
+// around the poles. For those runs (mode 1) a value is the difference to the
+// cell one period earlier, the longitude taken around the globe: zero but for
+// rounding, and a constant in longitude, which packs to almost nothing.
 import type { BufferConstructor } from './triangulation';
 
-const MAGIC = 'CELLCTR1';
-const HEADER_BYTES = 24;
+const MAGIC = 'CELLCTR2';
+const HEADER_BYTES = 28;
 
 const LATBAND_MAGIC = 'LATBAND1';
 const LATBAND_HEADER_BYTES = 64;
@@ -36,40 +44,70 @@ export interface CellCentres {
 	lon: Int32Array;
 }
 
+/** A longitude difference or sum, in 1/scale degrees, taken into (-180, 180] degrees. */
+const aroundGlobe = (value: number, scale: number): number => {
+	const turn = 360 * scale;
+	const wrapped = ((value % turn) + turn) % turn;
+	return wrapped > turn / 2 ? wrapped - turn : wrapped;
+};
+
 /**
- * Writes a cell centres file. `deflateRaw` compresses the payload (node:zlib's
+ * Writes a cell centres file. With a `period` (see the layout above) every
+ * run of that many cells is stored against the run before it where that is
+ * the smaller of the two. `deflateRaw` compresses the payload (node:zlib's
  * deflateRawSync in the generator script), which keeps this module free of a
  * platform dependency.
  */
 export const encodeCellCentres = (
 	centres: CellCentres,
-	deflateRaw: (bytes: Uint8Array) => Uint8Array
+	deflateRaw: (bytes: Uint8Array) => Uint8Array,
+	period = 0
 ): Uint8Array => {
-	const count = centres.lat.length;
-	const deltas = new Int32Array(count * 2);
-	[centres.lat, centres.lon].forEach((values, plane) => {
-		let previous = 0;
-		for (let i = 0; i < count; i++) {
-			deltas[plane * count + i] = values[i] - previous;
-			previous = values[i];
+	const { lat, lon, scale } = centres;
+	const count = lat.length;
+	const runs = period > 0 ? Math.ceil(count / period) : 0;
+	const modes = new Uint8Array(runs);
+	const stored = new Int32Array(count * 2);
+	const delta = (values: Int32Array, i: number): number => values[i] - (i > 0 ? values[i - 1] : 0);
+	for (let run = 0; run < Math.max(runs, 1); run++) {
+		const start = run * period;
+		const end = period > 0 ? Math.min(count, start + period) : count;
+		// what both ways of storing the run cost: the size of their differences,
+		// the constant turn in longitude taken off
+		let byDelta = 0;
+		let byPeriod = 0;
+		if (run > 0) {
+			const turn = aroundGlobe(lon[start] - lon[start - period], scale);
+			for (let i = start; i < end; i++) {
+				byDelta += Math.abs(delta(lat, i)) + Math.abs(delta(lon, i));
+				byPeriod +=
+					Math.abs(lat[i] - lat[i - period]) +
+					Math.abs(aroundGlobe(lon[i] - lon[i - period], scale) - turn);
+			}
+			if (byPeriod < byDelta) modes[run] = 1;
 		}
-	});
-	const bytes = new Uint8Array(deltas.buffer);
+		for (let i = start; i < end; i++) {
+			stored[i] = modes[run] ? lat[i] - lat[i - period] : delta(lat, i);
+			stored[count + i] = modes[run] ? aroundGlobe(lon[i] - lon[i - period], scale) : delta(lon, i);
+		}
+	}
+	const bytes = new Uint8Array(stored.buffer);
 	const planes = new Uint8Array(bytes.length);
 	for (let byte = 0; byte < 4; byte++) {
-		for (let i = 0; i < deltas.length; i++) planes[byte * deltas.length + i] = bytes[i * 4 + byte];
+		for (let i = 0; i < stored.length; i++) planes[byte * stored.length + i] = bytes[i * 4 + byte];
 	}
 	const payload = deflateRaw(planes);
-	const file = new Uint8Array(HEADER_BYTES + payload.length);
+	const file = new Uint8Array(HEADER_BYTES + runs + payload.length);
 	file.set(
 		[...MAGIC].map((c) => c.charCodeAt(0)),
 		0
 	);
 	const view = new DataView(file.buffer);
-	[count, centres.scale, centres.bandCount, centres.global ? 1 : 0].forEach((value, i) =>
+	[count, scale, centres.bandCount, centres.global ? 1 : 0, period].forEach((value, i) =>
 		view.setUint32(MAGIC.length + i * 4, value, true)
 	);
-	file.set(payload, HEADER_BYTES);
+	file.set(modes, HEADER_BYTES);
+	file.set(payload, HEADER_BYTES + runs);
 	return file;
 };
 
@@ -79,10 +117,12 @@ export const decodeCellCentres = async (file: ArrayBufferLike): Promise<CellCent
 	const magic = String.fromCharCode(...new Uint8Array(file, 0, MAGIC.length));
 	if (magic !== MAGIC) throw new Error('Not a cell centres file');
 	const view = new DataView(file);
-	const [count, scale, bandCount, global] = [0, 1, 2, 3].map((i) =>
+	const [count, scale, bandCount, global, period] = [0, 1, 2, 3, 4].map((i) =>
 		view.getUint32(MAGIC.length + i * 4, true)
 	);
-	const inflated = new Blob([new Uint8Array(file, HEADER_BYTES) as Uint8Array<ArrayBuffer>])
+	const runs = period > 0 ? Math.ceil(count / period) : 0;
+	const modes = new Uint8Array(file, HEADER_BYTES, runs);
+	const inflated = new Blob([new Uint8Array(file, HEADER_BYTES + runs) as Uint8Array<ArrayBuffer>])
 		.stream()
 		.pipeThrough(new DecompressionStream('deflate-raw'));
 	const planes = new Uint8Array(await new Response(inflated).arrayBuffer());
@@ -94,16 +134,24 @@ export const decodeCellCentres = async (file: ArrayBufferLike): Promise<CellCent
 	for (let byte = 0; byte < 4; byte++) {
 		for (let i = 0; i < values.length; i++) bytes[i * 4 + byte] = planes[byte * values.length + i];
 	}
-	for (const start of [0, count]) {
-		for (let i = start + 1; i < start + count; i++) values[i] += values[i - 1];
+	const lat = values.subarray(0, count);
+	const lon = values.subarray(count);
+	for (let run = 0; run < Math.max(runs, 1); run++) {
+		const start = run * period;
+		const end = period > 0 ? Math.min(count, start + period) : count;
+		if (modes[run]) {
+			for (let i = start; i < end; i++) {
+				lat[i] += lat[i - period];
+				lon[i] = aroundGlobe(lon[i] + lon[i - period], scale);
+			}
+		} else {
+			for (let i = Math.max(start, 1); i < end; i++) {
+				lat[i] += lat[i - 1];
+				lon[i] += lon[i - 1];
+			}
+		}
 	}
-	return {
-		scale,
-		bandCount,
-		global: global === 1,
-		lat: values.subarray(0, count),
-		lon: values.subarray(count)
-	};
+	return { scale, bandCount, global: global === 1, lat, lon };
 };
 
 /** Longitude columns of a latitude band: cells about as wide as the band is high. */
