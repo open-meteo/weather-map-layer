@@ -386,6 +386,75 @@ describe('getOrCreateState – eviction', () => {
 		expect(stateByKey.size).toBe(4);
 	});
 
+	it('keeps states beyond the count while their data fits the memory budget', () => {
+		const stateByKey = new Map<string, OmUrlState>();
+		const create = (key: string): OmUrlState =>
+			getOrCreateState(
+				stateByKey,
+				key,
+				makeDataOptions(),
+				'https://example.com/file.om',
+				2,
+				false,
+				40
+			);
+		const load = (key: string): void => {
+			create(key).data = { values: new Float32Array(4), directions: undefined };
+		};
+
+		// 16 bytes each: two fit the budget of 40, the third exceeds it
+		load('k1');
+		load('k2');
+		load('k3');
+		expect(stateByKey.size).toBe(3);
+
+		// The oldest goes once the data no longer fits
+		load('k4');
+		expect(stateByKey.has('k1')).toBe(false);
+		expect(stateByKey.has('k2')).toBe(true);
+		expect(stateByKey.size).toBe(3);
+	});
+
+	it('keeps idle states under a memory budget', () => {
+		const stateByKey = new Map<string, OmUrlState>();
+		const create = (key: string): OmUrlState =>
+			getOrCreateState(
+				stateByKey,
+				key,
+				makeDataOptions(),
+				'https://example.com/file.om',
+				4,
+				false,
+				1000
+			);
+		create('k1');
+		create('k2');
+
+		// Past the idle threshold, which without a budget drops both
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60 * 1000);
+		create('k3');
+
+		expect(stateByKey.size).toBe(3);
+	});
+
+	it('never evicts below the count, whatever the memory budget', () => {
+		const stateByKey = new Map<string, OmUrlState>();
+		for (const key of ['k1', 'k2', 'k3']) {
+			getOrCreateState(
+				stateByKey,
+				key,
+				makeDataOptions(),
+				'https://example.com/file.om',
+				2,
+				false,
+				0
+			).data = { values: new Float32Array(4), directions: undefined };
+		}
+
+		expect(stateByKey.has('k1')).toBe(false);
+		expect(stateByKey.size).toBe(2);
+	});
+
 	it('reuses existing state when bounds are included', () => {
 		const stateByKey = new Map<string, OmUrlState>();
 		const dataOptions = makeDataOptions({ bounds: [-50, -50, 50, 50] });

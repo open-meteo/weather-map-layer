@@ -118,7 +118,9 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   A texture lives as long as its data array (in the protocol state cache or
   a frame on screen) and is freed once that array is collected, so the cache
   never keeps decoded data in RAM; `hasTextureForUrl` tells a host which
-  timesteps are resident. A grid wider or taller than
+  timesteps are resident. How many stay resident therefore follows the state
+  cache: its count (`maxStatesWithData`), or as many as fit its memory budget
+  when the host sets `maxStateBytes`. A grid wider or taller than
   `MAX_TEXTURE_SIZE` is packed row-major into narrower texture rows at full
   resolution.
 - **Capabilities and failures**: `detectGpuSupport()` probes once whether

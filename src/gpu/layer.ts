@@ -2107,7 +2107,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		signal?: AbortSignal
 	): Promise<void> {
 		// A held pair loads both timesteps on the exact current crop, like the
-		// single-domain pair, and keeps the data of both resident.
+		// single-domain pair.
 		const from = frame.from && {
 			...frame.from.request,
 			dataOptions: {
@@ -2122,7 +2122,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				layerDef,
 				isGlobal,
 				this.settings,
-				from ? activeLayerCount * 2 : activeLayerCount,
+				activeLayerCount,
 				signal,
 				from !== undefined
 			);
@@ -2158,7 +2158,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				if (directions && this.particlesReadDirections(g)) {
 					await this.renderer.warmValueTexture(directions, g.nx, g.ny);
 				}
-				if (fromData) await this.renderer.warmValueTexture(fromData.values, g.nx, g.ny);
+				if (fromData) {
+					await this.renderer.warmValueTexture(fromData.values, g.nx, g.ny, fromData.stateKey);
+				}
 			}
 			if (this.seamless !== frame && this.pendingSeamless !== frame) return;
 		}

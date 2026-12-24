@@ -143,7 +143,9 @@ export const getOrCreateState = (
 	 * geometry exactly — a zoomed-in view reusing the old, larger crop there
 	 * fails the geometry check and degrades every morph into a crossfade.
 	 */
-	exactCrop = false
+	exactCrop = false,
+	/** See `OmProtocolSettings.maxStateBytes`. */
+	maxStateBytes?: number
 ): OmUrlState => {
 	const existingState = stateByKey.get(stateKey);
 	if (existingState) {
@@ -177,7 +179,7 @@ export const getOrCreateState = (
 	stateByKey.set(stateKey, state);
 	// Evict after inserting so the cap actually holds `maxStatesWithData`
 	// data-bearing states (the new key itself is never evicted).
-	evictStaleStates(stateByKey, stateKey, maxStatesWithData);
+	evictStaleStates(stateByKey, stateKey, maxStatesWithData, maxStateBytes);
 	return state;
 };
 
@@ -432,6 +434,10 @@ const resolveInterpolation = (value: string | null): InterpolationMethod => {
 	return DEFAULT_INTERPOLATION;
 };
 
+/** Bytes of the data a state keeps loaded. */
+const stateBytes = (state: OmUrlState): number =>
+	(state.data?.values?.byteLength ?? 0) + (state.data?.directions?.byteLength ?? 0);
+
 /**
  * Evicts old state entries.
  * Since Map maintains insertion order and we re-insert on access,
@@ -440,8 +446,23 @@ const resolveInterpolation = (value: string | null): InterpolationMethod => {
 const evictStaleStates = (
 	stateByKey: Map<string, OmUrlState>,
 	currentKey: string | undefined,
-	maxStatesWithData: number
+	maxStatesWithData: number,
+	maxStateBytes?: number
 ): void => {
+	// With a memory budget the count is only what always stays: beyond it the
+	// oldest states go while the data does not fit, and idle ones are kept.
+	if (maxStateBytes !== undefined) {
+		let bytes = 0;
+		for (const state of stateByKey.values()) bytes += stateBytes(state);
+		for (const [key, state] of stateByKey) {
+			if (stateByKey.size <= maxStatesWithData || bytes <= maxStateBytes) break;
+			if (key === currentKey) continue;
+			stateByKey.delete(key);
+			bytes -= stateBytes(state);
+		}
+		return;
+	}
+
 	const now = Date.now();
 
 	// Iterate from oldest to newest (Map iteration order)

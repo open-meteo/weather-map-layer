@@ -117,7 +117,9 @@ export const omProtocol = async (
 			layer.stateKey,
 			{ ...request.dataOptions, domain: layer.domain },
 			layer.omFileUrl,
-			maxStatesWithData
+			maxStatesWithData,
+			false,
+			settings.maxStateBytes
 		)
 	);
 
