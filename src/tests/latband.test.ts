@@ -8,13 +8,14 @@ import {
 } from '../grids/latband/centres';
 import {
 	buildGeometry,
+	getGeometry,
 	onGridLoadProgress,
 	registerGeometry,
 	setGeometryBuilder
 } from '../grids/latband/geometry';
 import type { GridLoadProgress } from '../grids/latband/geometry';
 import { LatBandGrid, parseLatBand } from '../grids/latband/latband';
-import { NO_CELL, POLYGON_CORNERS } from '../grids/latband/triangulation';
+import { NO_CELL, POLYGON_CORNERS, buildCellNeighbours } from '../grids/latband/triangulation';
 import { lat2tile, lon2tile, tile2lat, tile2lon } from '../utils/math';
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, test, vi } from 'vitest';
@@ -400,19 +401,24 @@ const ringEdges = (rings: number[][]) => {
 };
 
 describe('triangulation', () => {
-	test('closes a global grid into 2N - 4 triangles, sorted by their lowest record', () => {
+	test('closes a global grid into 2N - 4 triangles, sorted by the bucket of their lowest record', () => {
 		const index = parseLatBand(globalFile);
 		const { polygons, polygonStart } = LatBandGrid.triangulate(globalFile);
 		// Scattered centres: hardly any four on a circle, so mostly triangles.
 		const rings = ringsOf(polygons);
 		expect(rings.reduce((sum, ring) => sum + ring.length - 2, 0)).toBe(2 * index.count - 4);
 		expect(rings.filter((ring) => ring.length === 3).length).toBeGreaterThan(index.count);
-		expect(polygonStart.length).toBe(index.count + 1);
-		expect(polygonStart[index.count]).toBe(rings.length);
-		const recordOf = new Uint32Array(index.count);
-		for (let r = 0; r < index.count; r++) recordOf[index.ids[4 * r + 3]] = r;
+		const buckets = index.directory.length - 1;
+		expect(polygonStart.length).toBe(buckets + 1);
+		expect(polygonStart[buckets]).toBe(rings.length);
+		const bucketOf = new Uint32Array(index.count);
+		for (let b = 0; b < buckets; b++) {
+			for (let r = index.directory[b]; r < index.directory[b + 1]; r++) {
+				bucketOf[index.ids[4 * r + 3]] = b;
+			}
+		}
 		rings.forEach((ring, p) => {
-			const lowest = Math.min(...ring.map((cell) => recordOf[cell]));
+			const lowest = Math.min(...ring.map((cell) => bucketOf[cell]));
 			expect(p).toBeGreaterThanOrEqual(polygonStart[lowest]);
 			expect(p).toBeLessThan(polygonStart[lowest + 1]);
 		});
@@ -532,7 +538,8 @@ describe('triangulation', () => {
 	});
 
 	test('lists for every cell the cells next to it', () => {
-		const { cellNeighbours, polygons } = LatBandGrid.triangulate(honeycombFile);
+		const { polygons } = LatBandGrid.triangulate(honeycombFile);
+		const cellNeighbours = buildCellNeighbours(polygons, honeycombPoints.length);
 		const next = new Map<number, Set<number>>();
 		for (const ring of ringsOf(polygons)) {
 			ring.forEach((cell, k) => {
@@ -781,6 +788,60 @@ describe('GridFactory', () => {
 		expect(GridFactory.sharedGeometry(latticeData)).toEqual([
 			{ key: latticeData.geometry, geometry }
 		]);
+	});
+
+	test('builds the neighbours of the cells when a smooth method first asks', () => {
+		const data: LatBandGridData = {
+			type: 'latband',
+			nx: honeycombPoints.length,
+			ny: 1,
+			geometry: 'test://honeycomb'
+		};
+		const triangulation = LatBandGrid.triangulate(honeycombFile);
+		expect(triangulation.cellNeighbours).toBeUndefined();
+		const grid = new LatBandGrid(data, honeycombFile, null, triangulation);
+		const tile = grid.renderTile(new Float32Array(data.nx).fill(1), 0, 0, 0, 16, 'linear');
+		expect(tile).toHaveLength(256);
+		expect(triangulation.cellNeighbours).toBeUndefined();
+		const neighbours = grid.cellNeighbours;
+		expect(triangulation.cellNeighbours).toBe(neighbours);
+		// one table per triangulation, whichever grid asks
+		expect(new LatBandGrid(data, honeycombFile, null, triangulation).cellNeighbours).toBe(
+			neighbours
+		);
+	});
+
+	test('hands the neighbours to the workers where the geometry is shared memory', () => {
+		const shared = new SharedArrayBuffer(honeycombFile.byteLength);
+		new Uint8Array(shared).set(new Uint8Array(honeycombFile));
+		const grids: Array<[LatBandGridData, ArrayBufferLike]> = [
+			[{ type: 'latband', nx: 800, ny: 1, geometry: 'test://shared' }, shared],
+			[{ type: 'latband', nx: 800, ny: 1, geometry: 'test://copied' }, honeycombFile]
+		];
+		for (const [data, buffer] of grids) {
+			const Buffer = buffer instanceof ArrayBuffer ? ArrayBuffer : SharedArrayBuffer;
+			const triangulation = LatBandGrid.triangulate(buffer, Buffer);
+			registerGeometry(data.geometry, { buffer, triangulation });
+			GridFactory.sharedGeometry(data, 'linear');
+			expect(triangulation.cellNeighbours).toBeUndefined();
+			const [{ geometry }] = GridFactory.sharedGeometry(data, 'cubic');
+			expect(geometry.triangulation).toBe(triangulation);
+			// A worker with its own copy of the geometry builds its own table
+			if (buffer instanceof ArrayBuffer) expect(triangulation.cellNeighbours).toBeUndefined();
+			else expect(triangulation.cellNeighbours?.buffer).toBeInstanceOf(SharedArrayBuffer);
+		}
+	});
+
+	test('a geometry registered again adds to the one its grids were made from', () => {
+		const triangulation = LatBandGrid.triangulate(honeycombFile);
+		registerGeometry('test://again', { buffer: honeycombFile, triangulation });
+		const cellNeighbours = new Uint32Array(3 * honeycombPoints.length);
+		registerGeometry('test://again', {
+			buffer: honeycombFile,
+			triangulation: { ...triangulation, cellNeighbours }
+		});
+		expect(getGeometry('test://again')?.triangulation).toBe(triangulation);
+		expect(triangulation.cellNeighbours).toBe(cellNeighbours);
 	});
 
 	test('preload fetches and triangulates a geometry once', async () => {

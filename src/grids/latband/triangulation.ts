@@ -23,8 +23,9 @@ import type { LatBandIndex } from './latband';
 //   planar hull) are closed with a fan.
 // - Sorted by their lowest record index: records are stored bucket by bucket,
 //   band by band, so the polygons of a run of buckets form one contiguous
-//   range (`polygonStart`), which is how a tile finds them. The corners
-//   themselves are cell indices, like the values they look up.
+//   range (`polygonStart`, one entry per bucket), which is how a tile finds
+//   them. The corners themselves are cell indices, like the values they look
+//   up.
 // - Bounded: a limited-area grid's planar hull bridges the bays of its
 //   outline with slivers up to hundreds of cells long. Every triangle with an
 //   edge longer than `maxEdge` is dropped; with maxEdge = sqrt(3) x the
@@ -33,7 +34,9 @@ import type { LatBandIndex } from './latband';
 //   within maxEdge of it. (A global mesh is closed and keeps all.)
 // - `cellNeighbours` holds the cells next to each cell on those rings: the
 //   three cells an ICON triangle shares an edge with. The smooth interpolation
-//   takes a cell's slope from them (see LatBandGrid.slope).
+//   takes a cell's slope from them (see LatBandGrid.slope), and nothing else
+//   reads them, so the table is only built once a smooth method draws
+//   (`buildCellNeighbours`): it is as large as the polygons themselves.
 // - Drawn in Web Mercator, where tiles and the GPU layer interpolate:
 //   `mercator` holds every centre's position once, `centres` every polygon's.
 
@@ -46,14 +49,17 @@ const COCIRCULAR_DEGREES = 170;
 export interface LatBandTriangulation {
 	/** Cell indices in ring order, POLYGON_CORNERS per polygon, sorted by the lowest record. */
 	polygons: Uint32Array;
-	/** First polygon whose lowest corner is record r or later; count + 1 entries. */
+	/** First polygon whose lowest corner lies in bucket b or later; one entry per bucket and one past the last. */
 	polygonStart: Uint32Array;
 	/** Per cell: Web Mercator x in (0, 1] and y in [0, 1] (clamped at the poles). */
 	mercator: Float32Array;
 	/** Per polygon: the Web Mercator position of the mean of its corners. */
 	centres: Float32Array;
-	/** Per cell: the up to three cells next to it on the polygons' rings, then NO_CELL. */
-	cellNeighbours: Uint32Array;
+	/**
+	 * Per cell: the up to three cells next to it on the polygons' rings, then
+	 * NO_CELL. Absent until a smooth method needs it (see buildCellNeighbours).
+	 */
+	cellNeighbours?: Uint32Array;
 }
 
 export type BufferConstructor = new (byteLength: number) => ArrayBufferLike;
@@ -71,7 +77,7 @@ export const triangulateLatBand = (
 	maxEdge: number,
 	Buffer: BufferConstructor = ArrayBuffer
 ): LatBandTriangulation => {
-	const { count, records, ids } = index;
+	const { count, records, ids, directory } = index;
 
 	// Projection pole: opposite the grid's mean direction, or the south pole
 	// for a global grid (whose mean is about zero). No centre lies on it.
@@ -270,16 +276,19 @@ export const triangulateLatBand = (
 	}
 
 	// Counting sort by the lowest corner.
-	const polygonStart = new Uint32Array(new Buffer(4 * (count + 1)));
+	const recordStart = new Uint32Array(count + 1);
 	const lowest = new Uint32Array(total);
 	for (let i = 0; i < total; i++) {
 		let low = rings[POLYGON_CORNERS * i];
 		for (let k = 1; k < POLYGON_CORNERS; k++) low = Math.min(low, rings[POLYGON_CORNERS * i + k]);
 		lowest[i] = low;
-		polygonStart[low + 1]++;
+		recordStart[low + 1]++;
 	}
-	for (let r = 0; r < count; r++) polygonStart[r + 1] += polygonStart[r];
-	const cursor = polygonStart.slice(0, count);
+	for (let r = 0; r < count; r++) recordStart[r + 1] += recordStart[r];
+	// Ranges are only ever asked for whole buckets, so the starts are kept per bucket
+	const polygonStart = new Uint32Array(new Buffer(4 * directory.length));
+	for (let b = 0; b < directory.length; b++) polygonStart[b] = recordStart[directory[b]];
+	const cursor = recordStart.subarray(0, count);
 	const polygons = new Uint32Array(new Buffer(4 * POLYGON_CORNERS * total));
 	const centres = new Float32Array(new Buffer(8 * total));
 	for (let i = 0; i < total; i++) {
@@ -301,6 +310,25 @@ export const triangulateLatBand = (
 		centres[2 * s + 1] = 0.5 - my / (2 * Math.PI);
 	}
 
+	const mercator = new Float32Array(new Buffer(8 * count));
+	for (let r = 0; r < count; r++) {
+		const id = ids[4 * r + 3];
+		const y = Math.max(-Math.PI, Math.min(Math.PI, Math.atanh(records[4 * r + 2])));
+		mercator[2 * id] = Math.atan2(records[4 * r + 1], records[4 * r]) / (2 * Math.PI) + 0.5;
+		mercator[2 * id + 1] = 0.5 - y / (2 * Math.PI);
+	}
+	return { polygons, polygonStart, mercator, centres };
+};
+
+/**
+ * The cells next to each of `count` cells on the rings of `polygons` (see
+ * LatBandTriangulation.cellNeighbours), in a buffer of `Buffer`.
+ */
+export const buildCellNeighbours = (
+	polygons: Uint32Array,
+	count: number,
+	Buffer: BufferConstructor = ArrayBuffer
+): Uint32Array => {
 	const cellNeighbours = new Uint32Array(new Buffer(12 * count)).fill(NO_CELL);
 	const link = (cell: number, other: number): void => {
 		for (let j = 3 * cell; j < 3 * cell + 3; j++) {
@@ -311,7 +339,7 @@ export const triangulateLatBand = (
 			}
 		}
 	};
-	for (let p = 0; p < total; p++) {
+	for (let p = 0; p < polygons.length / POLYGON_CORNERS; p++) {
 		const ring = POLYGON_CORNERS * p;
 		let corners = 0;
 		while (corners < POLYGON_CORNERS && polygons[ring + corners] !== NO_CELL) corners++;
@@ -322,13 +350,5 @@ export const triangulateLatBand = (
 			link(b, a);
 		}
 	}
-
-	const mercator = new Float32Array(new Buffer(8 * count));
-	for (let r = 0; r < count; r++) {
-		const id = ids[4 * r + 3];
-		const y = Math.max(-Math.PI, Math.min(Math.PI, Math.atanh(records[4 * r + 2])));
-		mercator[2 * id] = Math.atan2(records[4 * r + 1], records[4 * r]) / (2 * Math.PI) + 0.5;
-		mercator[2 * id + 1] = 0.5 - y / (2 * Math.PI);
-	}
-	return { polygons, polygonStart, mercator, centres, cellNeighbours };
+	return cellNeighbours;
 };

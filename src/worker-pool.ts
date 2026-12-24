@@ -67,13 +67,18 @@ export class WorkerPool {
 	}
 
 	/**
-	 * Hands a grid's geometry to every worker once. Messages are delivered in
-	 * order, so geometry shared before a tile request is available when the
-	 * tile renders.
+	 * Hands a grid's geometry to every worker once, and once more when its
+	 * cells' neighbours have been built since (see GridFactory.sharedGeometry).
+	 * Messages are delivered in order, so geometry shared before a tile request
+	 * is available when the tile renders.
 	 */
 	public share(key: string, geometry: GridGeometry): void {
-		if (this.sharedKeys.has(key)) return;
-		this.sharedKeys.add(key);
+		// Only shared memory goes out again: a copy would repeat the whole geometry
+		const again =
+			geometry.triangulation.cellNeighbours && !(geometry.buffer instanceof ArrayBuffer);
+		const shared = again ? `${key}#neighbours` : key;
+		if (this.sharedKeys.has(shared)) return;
+		this.sharedKeys.add(shared).add(key);
 		const message: WorkerGeometryRequest = { type: 'geometry', key, geometry };
 		for (const worker of this.workers) worker.postMessage(message);
 	}

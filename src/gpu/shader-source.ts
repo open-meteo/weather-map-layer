@@ -126,14 +126,16 @@ ${VERTEX_BODY}`;
 const latbandVertexBody = (smooth: boolean): string => `
 precision highp int;
 precision highp usampler2D;
-// Per polygon two texels: the cells of its ring, 0xffffffff past the last.
+// The cells of every polygon's ring, six per polygon and four to a texel,
+// 0xffffffff past a ring's last.
 uniform usampler2D u_meshPolygons;
 // Mercator x and y: per polygon of its centre, per cell of the cell's.
 uniform sampler2D u_meshCentres;
 uniform sampler2D u_meshPoints;${
 	smooth
 		? `
-// Per cell: the up to three cells next to it, 0xffffffff past the last.
+// The up to three cells next to every cell, three per cell and four to a
+// texel, 0xffffffff past the last.
 uniform usampler2D u_meshNeighbours;
 // 0 while cells are too small on screen for a smooth patch to show: linear.
 uniform float u_meshSmooth;`
@@ -201,7 +203,11 @@ ${
 // is missing), shortened until it stays within the neighbours' values halfway
 // to each of them.
 vec2 slopeAt(sampler2D tex, uint cell, vec2 p0, float v0) {
-	uvec3 others = texelFetch(u_meshNeighbours, texelOf(int(cell), u_meshWidth), 0).xyz;
+	int first = 3 * int(cell);
+	uvec4 q0 = texelFetch(u_meshNeighbours, texelOf(first >> 2, u_meshWidth), 0);
+	uvec4 q1 = texelFetch(u_meshNeighbours, texelOf((first >> 2) + 1, u_meshWidth), 0);
+	int at = first & 3;
+	uvec3 others = at == 0 ? q0.xyz : (at == 1 ? q0.yzw : (at == 2 ? uvec3(q0.zw, q1.x) : uvec3(q0.w, q1.xy)));
 	vec2 ps[3];
 	float vs[3];
 	int n = 0;
@@ -312,9 +318,13 @@ void main() {
 	int polygon = u_polygonOffset + gl_VertexID / 18;
 	int sector = (gl_VertexID % 18) / 3;
 	int corner = gl_VertexID % 3;
-	uvec3 r0 = texelFetch(u_meshPolygons, texelOf(2 * polygon, u_meshWidth), 0).xyz;
-	uvec3 r1 = texelFetch(u_meshPolygons, texelOf(2 * polygon + 1, u_meshWidth), 0).xyz;
-	uint ring[6] = uint[6](r0.x, r0.y, r0.z, r1.x, r1.y, r1.z);
+	// six cells from two texels of four: they start at the first or the third
+	int first = 6 * polygon;
+	uvec4 q0 = texelFetch(u_meshPolygons, texelOf(first >> 2, u_meshWidth), 0);
+	uvec4 q1 = texelFetch(u_meshPolygons, texelOf((first >> 2) + 1, u_meshWidth), 0);
+	uint ring[6];
+	if ((first & 2) == 0) ring = uint[6](q0.x, q0.y, q0.z, q0.w, q1.x, q1.y);
+	else ring = uint[6](q0.z, q0.w, q1.x, q1.y, q1.z, q1.w);
 	int count = 6;
 	while (count > 0 && ring[count - 1] == NO_CELL) count--;
 

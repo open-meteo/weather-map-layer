@@ -222,7 +222,8 @@ const requestTile = async (
 	// handed to the workers before their first tile of it.
 	await Promise.all(layers.map((layer) => GridFactory.preload(layer.domain.grid)));
 	for (const layer of layers) {
-		for (const { key, geometry } of GridFactory.sharedGeometry(layer.domain.grid)) {
+		const method = request.renderOptions.interpolation;
+		for (const { key, geometry } of GridFactory.sharedGeometry(layer.domain.grid, method)) {
 			workerPool.share(key, geometry);
 		}
 	}

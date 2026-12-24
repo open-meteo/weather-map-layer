@@ -5,7 +5,7 @@ import { LatBandGrid } from './latband/latband';
 import { ProjectionGrid } from './projected';
 import { RegularGrid } from './regular';
 
-import { DimensionRange, GridData, SharedGeometry } from '../types';
+import { DimensionRange, GridData, InterpolationMethod, SharedGeometry } from '../types';
 
 const GRID_CACHE_MAX = 32;
 const gridCache = new Map<string, GridInterface>();
@@ -23,11 +23,22 @@ export class GridFactory {
 		}
 	}
 
-	/** Preloaded geometry the tile workers need for this grid (see WorkerPool.share). */
-	static sharedGeometry(data: GridData): SharedGeometry[] {
+	/**
+	 * Preloaded geometry the tile workers need for this grid (see
+	 * WorkerPool.share). For a smooth method that includes the cells'
+	 * neighbours where the geometry is shared memory: built once here, every
+	 * worker reads the one copy. A worker with its own copy of the geometry
+	 * builds its own (LatBandGrid.cellNeighbours).
+	 */
+	static sharedGeometry(data: GridData, method?: InterpolationMethod): SharedGeometry[] {
 		if (data.type !== 'latband') return [];
 		const geometry = getGeometry(data.geometry);
-		return geometry ? [{ key: data.geometry, geometry }] : [];
+		if (!geometry) return [];
+		const smooth = method !== undefined && method !== 'nearest' && method !== 'linear';
+		if (smooth && !(geometry.buffer instanceof ArrayBuffer)) {
+			void (this.create(data, null) as LatBandGrid).cellNeighbours;
+		}
+		return [{ key: data.geometry, geometry }];
 	}
 
 	static create(data: GridData, ranges: DimensionRange[] | null = null): GridInterface {

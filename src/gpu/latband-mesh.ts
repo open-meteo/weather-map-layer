@@ -24,10 +24,11 @@ export interface LatBandMeshDraw {
 	/** Polygons in and around the view: (first, count) pairs. */
 	ranges: number[];
 	/**
-	 * Whether the smooth methods draw their cubic patch: a cell has to span a
-	 * few pixels for it to show, and below that it only costs.
+	 * The cells next to each cell, when a smooth method draws its cubic patch:
+	 * a cell has to span a few pixels for it to show, and below that it only
+	 * costs. The table is built and uploaded for the first such draw.
 	 */
-	smooth: boolean;
+	neighbours?: Uint32Array;
 }
 
 /**

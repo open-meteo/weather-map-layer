@@ -201,7 +201,8 @@ interface GpuLatBandMesh {
 	points: WebGLTexture;
 	polygons: WebGLTexture;
 	centres: WebGLTexture;
-	neighbours: WebGLTexture;
+	/** Uploaded with the first draw of a smooth patch (LatBandMeshDraw.neighbours). */
+	neighbours?: WebGLTexture;
 }
 
 export interface GpuDrawOptions {
@@ -700,42 +701,11 @@ export class WeatherGpuRenderer {
 			return cached;
 		}
 		const gl = this.gl;
-		const meshTexture = (
-			data: Float32Array | Uint32Array,
-			channels: number,
-			internalFormat: number,
-			format: number,
-			type: number
-		): WebGLTexture => {
-			const texture = gl.createTexture();
-			if (!texture) throw new Error('gpu: could not create mesh texture');
-			gl.bindTexture(gl.TEXTURE_2D, texture);
-			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-			// Whole rows, then the rest of the last one: straight from the
-			// (shared) arrays, no padded copy.
-			const texels = data.length / channels;
-			const rows = Math.floor(texels / MESH_TEX_WIDTH);
-			const rest = texels - rows * MESH_TEX_WIDTH;
-			gl.texStorage2D(gl.TEXTURE_2D, 1, internalFormat, MESH_TEX_WIDTH, rows + (rest > 0 ? 1 : 0));
-			if (rows > 0) {
-				gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MESH_TEX_WIDTH, rows, format, type, data, 0);
-			}
-			if (rest > 0) {
-				const offset = rows * MESH_TEX_WIDTH * channels;
-				gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, rows, rest, 1, format, type, data, offset);
-			}
-			return texture;
-		};
-		const { mercator, polygons, centres, cellNeighbours } = triangulation;
+		const { mercator, polygons, centres } = triangulation;
 		const gpuMesh: GpuLatBandMesh = {
-			points: meshTexture(mercator, 2, gl.RG32F, gl.RG, gl.FLOAT),
-			// six cells per polygon: two texels of three
-			polygons: meshTexture(polygons, 3, gl.RGB32UI, gl.RGB_INTEGER, gl.UNSIGNED_INT),
-			centres: meshTexture(centres, 2, gl.RG32F, gl.RG, gl.FLOAT),
-			neighbours: meshTexture(cellNeighbours, 3, gl.RGB32UI, gl.RGB_INTEGER, gl.UNSIGNED_INT)
+			points: this.meshTexture(mercator, 2, gl.RG32F, gl.RG, gl.FLOAT),
+			polygons: this.meshTexture(polygons, 4, gl.RGBA32UI, gl.RGBA_INTEGER, gl.UNSIGNED_INT),
+			centres: this.meshTexture(centres, 2, gl.RG32F, gl.RG, gl.FLOAT)
 		};
 		this.latbandMeshes.set(triangulation, gpuMesh);
 		while (this.latbandMeshes.size > WeatherGpuRenderer.LATBAND_MESH_CACHE_MAX) {
@@ -743,10 +713,53 @@ export class WeatherGpuRenderer {
 			gl.deleteTexture(evicted.points);
 			gl.deleteTexture(evicted.polygons);
 			gl.deleteTexture(evicted.centres);
-			gl.deleteTexture(evicted.neighbours);
+			gl.deleteTexture(evicted.neighbours ?? null);
 			this.latbandMeshes.delete(oldest);
 		}
 		return gpuMesh;
+	}
+
+	/**
+	 * One of a mesh's tables as a texture, MESH_TEX_WIDTH texels a row. The
+	 * integer tables go four values to a texel, whatever they hold per polygon
+	 * or cell (the shader unpacks them): a three-channel 32-bit texture is
+	 * stored with four on most drivers, a quarter of it unused.
+	 */
+	private meshTexture(
+		data: Float32Array | Uint32Array,
+		channels: number,
+		internalFormat: number,
+		format: number,
+		type: number
+	): WebGLTexture {
+		const gl = this.gl;
+		const texture = gl.createTexture();
+		if (!texture) throw new Error('gpu: could not create mesh texture');
+		gl.bindTexture(gl.TEXTURE_2D, texture);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+		// Whole rows, then the rest of the last one: straight from the (shared)
+		// arrays, no padded copy but of a last texel the values do not fill.
+		const texels = Math.ceil(data.length / channels);
+		const rows = Math.floor(texels / MESH_TEX_WIDTH);
+		const rest = texels - rows * MESH_TEX_WIDTH;
+		gl.texStorage2D(gl.TEXTURE_2D, 1, internalFormat, MESH_TEX_WIDTH, rows + (rest > 0 ? 1 : 0));
+		if (rows > 0) {
+			gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MESH_TEX_WIDTH, rows, format, type, data, 0);
+		}
+		if (rest > 0) {
+			const offset = rows * MESH_TEX_WIDTH * channels;
+			if (data.length - offset === rest * channels) {
+				gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, rows, rest, 1, format, type, data, offset);
+			} else {
+				const last = new (data.constructor as Uint32ArrayConstructor)(rest * channels);
+				last.set(data.subarray(offset));
+				gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, rows, rest, 1, format, type, last, 0);
+			}
+		}
+		return texture;
 	}
 
 	/** Bake (or reuse) the colour LUT texture for a scale. */
@@ -834,12 +847,28 @@ export class WeatherGpuRenderer {
 			if (!mesh) uploadGridLayerUniforms(gl, u, i, layers[i]);
 		}
 		if (mesh && gpuMesh) {
+			if (mesh.neighbours) {
+				// Before the units are assigned, like the mesh itself
+				gpuMesh.neighbours ??= this.meshTexture(
+					mesh.neighbours,
+					4,
+					gl.RGBA32UI,
+					gl.RGBA_INTEGER,
+					gl.UNSIGNED_INT
+				);
+			}
 			bindTexture('u_meshPolygons', gpuMesh.polygons);
 			bindTexture('u_meshCentres', gpuMesh.centres);
 			bindTexture('u_meshPoints', gpuMesh.points);
-			// only the smooth methods read these two
-			bindTexture('u_meshNeighbours', gpuMesh.neighbours);
-			gl.uniform1f(u('u_meshSmooth'), mesh.smooth ? 1 : 0);
+			if (latbandSmooth(opts.interpolation)) {
+				// Only read while the patch is drawn (u_meshSmooth); until then
+				// the sampler is given another unsigned texture
+				bindTexture(
+					'u_meshNeighbours',
+					(mesh.neighbours && gpuMesh.neighbours) || gpuMesh.polygons
+				);
+				gl.uniform1f(u('u_meshSmooth'), mesh.neighbours ? 1 : 0);
+			}
 			gl.uniform1i(u('u_meshWidth'), MESH_TEX_WIDTH);
 			gl.uniform1i(u('u_valuesWidth'), layers[0].gridUniforms.nx);
 		}
@@ -1129,7 +1158,7 @@ ${VISIBILITY_VERTEX_BODY}`,
 			gl.deleteTexture(points);
 			gl.deleteTexture(polygons);
 			gl.deleteTexture(centres);
-			gl.deleteTexture(neighbours);
+			gl.deleteTexture(neighbours ?? null);
 		}
 		this.latbandMeshes.clear();
 		if (this.emptyVao) {

@@ -64,6 +64,7 @@ import type {
 } from './renderer';
 import { activeSeamlessLayers, loadSeamlessLayer } from './seamless-data';
 import type { GpuSeamlessLayerData } from './seamless-data';
+import { latbandSmooth } from './shader-source';
 import { SurfaceTarget } from './surface-target';
 import { TerrainElevationBuilder } from './terrain-elevation';
 import type { GpuElevationMap, TerrainSource } from './terrain-elevation';
@@ -1369,7 +1370,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 					{
 						gridUniforms: g,
 						valuesTexture: renderer.getValueTexture(frame.values, g.nx, g.ny, frame.stateKey),
-						mesh: frame.latband && this.latbandMeshDraw(frame.latband)
+						mesh: frame.latband && this.latbandMeshDraw(frame.latband, frame.interpolation)
 					}
 				],
 				interpolation: frame.interpolation,
@@ -2193,7 +2194,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	}
 
 	/** A native ICON grid's mesh and its polygons around the current view. */
-	private latbandMeshDraw(grid: LatBandGrid): LatBandMeshDraw {
+	private latbandMeshDraw(grid: LatBandGrid, interpolation: InterpolationMethod): LatBandMeshDraw {
 		const map = this.map!;
 		const bounds = map.getBounds();
 		// the mean centre spacing in screen pixels, at the middle of the view
@@ -2208,7 +2209,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				bounds.getEast(),
 				bounds.getNorth()
 			]),
-			smooth: cellPx >= MESH_SMOOTH_MIN_CELL_PX
+			neighbours:
+				latbandSmooth(interpolation) && cellPx >= MESH_SMOOTH_MIN_CELL_PX
+					? grid.cellNeighbours
+					: undefined
 		};
 	}
 

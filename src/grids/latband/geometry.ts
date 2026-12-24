@@ -97,7 +97,11 @@ const pending = new Map<string, Promise<void>>();
 export const getGeometry = (url: string): GridGeometry | undefined => geometries.get(url);
 
 export const registerGeometry = (url: string, geometry: GridGeometry): void => {
-	geometries.set(url, geometry);
+	const known = geometries.get(url);
+	// A geometry arriving again brings what was built since (its cells'
+	// neighbours): the grids made from it keep their triangulation object.
+	if (known) Object.assign(known.triangulation, geometry.triangulation);
+	else geometries.set(url, geometry);
 };
 
 /** Fetches, triangulates and registers a geometry once; concurrent and repeated calls share the work. */

@@ -12,6 +12,7 @@ import {
 	type LatBandTriangulation,
 	NO_CELL,
 	POLYGON_CORNERS,
+	buildCellNeighbours,
 	triangulateLatBand
 } from './triangulation';
 
@@ -229,6 +230,22 @@ export class LatBandGrid implements GridInterface {
 	 * seconds for a global grid, so computed once per grid in a worker and
 	 * passed to every LatBandGrid of it.
 	 */
+	/**
+	 * The cells next to each cell (LatBandTriangulation.cellNeighbours), built
+	 * the first time a smooth method asks and kept on the triangulation, in
+	 * shared memory where the geometry is, so it can be handed to the tile
+	 * workers like the rest of it (GridFactory.sharedGeometry).
+	 */
+	get cellNeighbours(): Uint32Array {
+		const triangulation = this.triangulation;
+		triangulation.cellNeighbours ??= buildCellNeighbours(
+			triangulation.polygons,
+			this.index.count,
+			triangulation.polygons.buffer instanceof ArrayBuffer ? ArrayBuffer : SharedArrayBuffer
+		);
+		return triangulation.cellNeighbours;
+	}
+
 	static triangulate(geometry: ArrayBufferLike, Buffer?: BufferConstructor): LatBandTriangulation {
 		const index = parseLatBand(geometry);
 		return triangulateLatBand(index, MAX_EDGE_SPACINGS * index.spacing, Buffer);
@@ -733,7 +750,6 @@ export class LatBandGrid implements GridInterface {
 		callback: (first: number, end: number) => void | false
 	): void {
 		const { polygonStart } = this.triangulation;
-		const { directory } = this.index;
 		const margin = radiansToDegrees(this.triangleReach);
 		const poleward = Math.max(Math.abs(south), Math.abs(north)) + margin;
 		const marginLon = poleward >= 90 ? 360 : margin / Math.cos(degreesToRadians(poleward));
@@ -743,8 +759,8 @@ export class LatBandGrid implements GridInterface {
 			north + margin,
 			east + marginLon,
 			(first, end) => {
-				const firstPolygon = polygonStart[directory[first]];
-				const endPolygon = polygonStart[directory[end]];
+				const firstPolygon = polygonStart[first];
+				const endPolygon = polygonStart[end];
 				if (endPolygon > firstPolygon) return callback(firstPolygon, endPolygon);
 			}
 		);
@@ -920,9 +936,9 @@ export class LatBandGrid implements GridInterface {
 	 * data. Left in `slopeX` and `slopeY`.
 	 */
 	private slope(cell: number, x0: number, y0: number, values: Float32Array, raster: Raster): void {
-		const { cellNeighbours, mercator } = this.triangulation;
+		const { mercator } = this.triangulation;
 		const { worldPx, originX, originY } = raster;
-		const { nxStart, slopeXs: xs, slopeYs: ys, slopeVs: vs } = this;
+		const { nxStart, cellNeighbours, slopeXs: xs, slopeYs: ys, slopeVs: vs } = this;
 		const v0 = values[cell - nxStart];
 		this.slopeX = 0;
 		this.slopeY = 0;
