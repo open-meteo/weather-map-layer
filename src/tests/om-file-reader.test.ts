@@ -10,6 +10,8 @@ import {
 } from '../derivation-rules';
 import type { VariableDerivationRule } from '../derivation-rules';
 import { WeatherMapLayerFileReader } from '../om-file-reader';
+import { halfQuantum } from '../utils/math';
+import { getColor, getColorScale } from '../utils/styling';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** The variables of the fake file; each test fills it before reading. */
@@ -392,6 +394,21 @@ describe('precipitation as an hourly rate', () => {
 
 		expect(data.values?.[0]).toBeCloseTo(0.5);
 		expect(data.scaleFactor).toBe(30);
+	});
+
+	it('keeps a dry cell transparent on a step shorter than an hour', async () => {
+		file.set('precipitation', new FakeVariable([0, 0.1], 10));
+
+		const data = await createReader().readVariable('file.om', 'precipitation', null, undefined, {
+			deltaTimeHours: 0.25
+		});
+
+		expect(Array.from(data.values ?? [])).toEqual([0, expect.closeTo(0.4)]);
+		// The colour thresholds are offset by half the quantum: the coarser one
+		// of this rate (0.4 mm/h) would put a dry cell in the 0.2 mm/h band
+		expect(data.scaleFactor).toBe(10);
+		const dry = getColor(getColorScale('precipitation', false), halfQuantum(data.scaleFactor));
+		expect(dry[3]).toBe(0);
 	});
 
 	it('divides a derived member of the family after its rule', async () => {

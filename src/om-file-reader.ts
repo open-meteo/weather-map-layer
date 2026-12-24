@@ -403,14 +403,19 @@ const listRootVariables = async (reader: OmFileReader): Promise<Set<string>> => 
 
 /**
  * A per-step sum as an hourly rate. In place: every read yields fresh arrays.
- * The quantum shrinks with the division, so the scale factor grows by it.
+ * The quantum is divided with the values. Over a step longer than an hour it
+ * shrinks, and the scale factor grows by it. Over a shorter step it grows, and
+ * the scale factor stays: half the quantum is what the colour thresholds are
+ * offset by, and half of 0.4 mm/h at a 15 minute step would put a dry cell
+ * in the band of 0.2 mm/h. The lowest breakpoints of a scale sit just above
+ * half the stored quantum, so that offset keeps a dry cell below them.
  */
 const perHour = (data: Data, deltaTimeHours: number): Data => {
 	const values = data.values;
 	if (values && deltaTimeHours !== 1) {
 		for (let i = 0; i < values.length; i++) values[i] /= deltaTimeHours;
 	}
-	if (data.scaleFactor !== undefined) data.scaleFactor *= deltaTimeHours;
+	if (data.scaleFactor !== undefined) data.scaleFactor *= Math.max(1, deltaTimeHours);
 	return data;
 };
 
