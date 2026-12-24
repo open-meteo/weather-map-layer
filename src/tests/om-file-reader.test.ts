@@ -436,6 +436,30 @@ describe('reading runs of the last dimension', () => {
 		expect(file.get('temperature_2m')!.reads).toEqual([]);
 	});
 
+	it('waits for every run before a failed one fails the read', async () => {
+		const variable = new FakeVariable(stored, 20);
+		let slowRunDone = false;
+		variable.read = async (options) => {
+			const span = options!.ranges![1];
+			if (span.start === 4) throw new Error('range failed');
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			// the reader is disposed once the read returns: not under this run
+			expect(variable.disposed).toBe(false);
+			slowRunDone = true;
+			return new Float32Array(span.end - span.start);
+		};
+		file.set('temperature_2m', variable);
+		const read = createReader().readVariable('x.om', 'temperature_2m', null, undefined, {
+			runs: [
+				{ start: 5, end: 6 },
+				{ start: 13, end: 14 }
+			]
+		});
+		await expect(read).rejects.toThrow('range failed');
+		expect(slowRunDone).toBe(true);
+		expect(variable.disposed).toBe(true);
+	});
+
 	it('derives through a rule from sources read in the same runs', async () => {
 		file.set('wind_u_component_10m', new FakeVariable(stored, 10));
 		file.set(

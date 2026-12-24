@@ -244,6 +244,8 @@ export const ensureData = async (
 					domain.grid.type === 'latband' && bounds
 						? await coveringRuns(domain.grid, bounds)
 						: undefined;
+				// Every subscriber may have left while the grid was loading
+				if (entry.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
 				const data = await omFileReader.readVariable(
 					state.omFileUrl,
 					state.dataOptions.variable,

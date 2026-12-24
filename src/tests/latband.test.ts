@@ -917,6 +917,32 @@ describe('covering runs', () => {
 		expect(reads[1].runs).toBeUndefined();
 		expect(reads[2].runs).toBeUndefined();
 	});
+
+	test('a read given up while the grid loads does not open the file', async () => {
+		const reads: unknown[] = [];
+		const reader = {
+			readVariable: async (...args: unknown[]) => {
+				reads.push(args);
+				return { values: new Float32Array(1), directions: undefined };
+			}
+		} as unknown as WeatherMapLayerFileReader;
+		const state = getOrCreateState(
+			new Map(),
+			'key',
+			{
+				domain: { value: 'test', grid: globalData } as Domain,
+				variable: 'temperature_2m',
+				bounds: [-20, 10, 25, 40]
+			},
+			'https://example.com/test.om'
+		);
+		const controller = new AbortController();
+		const read = ensureData(state, reader, undefined, controller.signal);
+		controller.abort();
+		await expect(read).rejects.toThrow(/abort/i);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(reads).toHaveLength(0);
+	});
 });
 
 describe('GridFactory', () => {

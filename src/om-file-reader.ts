@@ -188,7 +188,9 @@ export class WeatherMapLayerFileReader {
 			? new Float32Array(new SharedArrayBuffer(4 * length))
 			: new Float32Array(length);
 		values.fill(NaN);
-		await Promise.all(
+		// Every run is waited for, also once one has failed: the caller disposes
+		// the reader as soon as this returns, under a read still in flight.
+		const reads = await Promise.allSettled(
 			pieces.map(async (piece) => {
 				const part = (await variableReader.read({
 					type: OmDataType.FloatArray,
@@ -198,6 +200,8 @@ export class WeatherMapLayerFileReader {
 				values.set(part, piece.start - last.start);
 			})
 		);
+		const failed = reads.find((read) => read.status === 'rejected');
+		if (failed) throw failed.reason;
 		return values;
 	}
 

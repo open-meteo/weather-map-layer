@@ -74,11 +74,23 @@ export const updateCurrentBounds = (viewportBounds: Bounds) => {
 	currentBounds = effectiveBounds;
 };
 
+/**
+ * True when `innerBounds` lies within `outerBounds`. A box whose west lies
+ * past its east crosses the antimeridian (see `boundsIntersect`): it only
+ * fits into one that crosses it too or goes all the way round, and a box on
+ * one side of the antimeridian fits into either part of one that crosses it.
+ */
 export const boundsIncluded = (innerBounds: Bounds, outerBounds: Bounds): boolean => {
 	const [inMinX, inMinY, inMaxX, inMaxY] = innerBounds;
 	const [outMinX, outMinY, outMaxX, outMaxY] = outerBounds;
 
-	return inMinX >= outMinX && inMinY >= outMinY && inMaxX <= outMaxX && inMaxY <= outMaxY;
+	if (inMinY < outMinY || inMaxY > outMaxY) return false;
+	if (outMinX <= -180 && outMaxX >= 180) return true;
+	const innerCrosses = inMinX > inMaxX;
+	const outerCrosses = outMinX > outMaxX;
+	if (innerCrosses && !outerCrosses) return false;
+	if (outerCrosses && !innerCrosses) return inMinX >= outMinX || inMaxX <= outMaxX;
+	return inMinX >= outMinX && inMaxX <= outMaxX;
 };
 
 /** True when two longitude spans overlap, treating a span with min > max as
