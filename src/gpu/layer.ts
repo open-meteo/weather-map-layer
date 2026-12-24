@@ -147,6 +147,8 @@ interface PlainFrame extends RenderStyle {
 interface SeamlessEntry {
 	status: 'loading' | 'loaded' | 'skipped';
 	data?: GpuSeamlessLayerData;
+	/** First timestep of a held pair, on the grid geometry of `data`. */
+	from?: GpuSeamlessLayerData;
 }
 
 interface SeamlessFrame extends RenderStyle {
@@ -154,8 +156,16 @@ interface SeamlessFrame extends RenderStyle {
 	request: ParsedRequest;
 	/** Per sub-domain load state, keyed by the layer's domainValue. */
 	entries: Map<string, SeamlessEntry>;
+	/**
+	 * First timestep of a pair held by setUrlPair, and the factor it was
+	 * requested at. Every sub-layer then loads both timesteps, also the ones
+	 * a later zoom brings in, and keeps the first on its entry.
+	 */
+	from?: { request: ParsedRequest; factor: number };
 	/** Blended wind sampler over the currently drawn sub-layers. */
 	sampler?: ArrowSampler;
+	/** The same over their first timesteps, for a held pair. */
+	fromSampler?: ArrowSampler;
 	samplerKey?: string;
 	/** Contour levels of the request (a single entry means a step interval). */
 	intervals: number[];
@@ -433,9 +443,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 * Holds the layer between two timesteps: every pixel shows the data values
 	 * of `fromUrl` and `toUrl` mixed by `factor` (0 = `fromUrl`, 1 = `toUrl`)
 	 * until the next setUrl/setUrlPair. Both URLs must be the same variable on
-	 * the same grid; seamless composite domains are not supported. Move within
-	 * the pair with `setBlendFactor`, and call this again (same URLs are fine)
-	 * after significant viewport changes, like `setUrl`.
+	 * the same grid, or on the same seamless composite. Move within the pair
+	 * with `setBlendFactor`, and call this again (same URLs are fine) after
+	 * significant viewport changes, like `setUrl`.
 	 *
 	 * The result is a linear blend of two model timesteps, not a forecast of
 	 * its own: a moving feature fades between its two positions.
@@ -469,11 +479,26 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		if (sequence !== this.loadSequence) return null; // superseded by a newer setUrl
 
 		if (isSeamlessDomain(request.dataOptions.domain)) {
-			if (held) throw new Error('gpu: setUrlPair does not support seamless domains');
+			let from: SeamlessFrame['from'];
+			if (held) {
+				const fromUrl = await normalizeUrl(held.fromUrl, this.settings.domainOptions);
+				if (sequence !== this.loadSequence) return null;
+				const fromRequest = parseRequest(fromUrl, this.settings);
+				if (
+					fromRequest.dataOptions.domain.value !== request.dataOptions.domain.value ||
+					fromRequest.dataOptions.variable !== request.dataOptions.variable
+				) {
+					throw new Error(
+						'gpu: setUrlPair needs two timesteps of the same variable on the same grid'
+					);
+				}
+				from = { request: fromRequest, factor: Math.min(1, Math.max(0, held.factor)) };
+			}
 			const renderOptions = request.renderOptions;
 			const frame: SeamlessFrame = {
 				domain: request.dataOptions.domain,
 				request,
+				from,
 				entries: new Map(),
 				interpolation: renderOptions.interpolation,
 				colorScale: renderOptions.colorScale,
@@ -515,25 +540,41 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				const old = this.seamless;
 				if (old && this.sameSeamlessData(old, frame)) {
 					// Same data re-committed (e.g. a viewport refresh after moveend):
-					// keep the in-flight blend state instead of snapping the morph.
+					// keep the in-flight blend state instead of snapping the morph. A
+					// held pair still adopts the factor it was requested at.
 					this.seamless = frame;
 					if (this.pendingSeamless === frame) this.pendingSeamless = undefined;
+					this.heldMix = frame.from?.factor;
 					this.map?.triggerRepaint();
 					return;
 				}
-				// A commit landing mid-blend continues from the values on screen.
-				const snapshot = this.seamlessBlendSnapshot(old);
-				this.seamlessPrev = this.seamlessPrevOf(old, frame, snapshot, recroppedPrev);
+				if (frame.from) {
+					// Held pair: every sub-layer carries its own first timestep and the
+					// factor replaces the fade timer. The neighbouring pair or a re-crop
+					// swaps in place; another variable or domain dissolves.
+					if (
+						old?.domain.value !== frame.domain.value ||
+						old.request.dataOptions.variable !== frame.request.dataOptions.variable
+					) {
+						this.beginCrossfade();
+					}
+					this.seamlessPrev = undefined;
+				} else {
+					// A commit landing mid-blend continues from the values on screen.
+					const snapshot = this.seamlessBlendSnapshot(old);
+					this.seamlessPrev = this.seamlessPrevOf(old, frame, snapshot, recroppedPrev);
+					if (this.seamlessPrev) {
+						this.fadeStart = performance.now();
+					} else {
+						this.beginCrossfade();
+					}
+				}
+				// A held pair gets its own from the first timesteps while drawing.
 				this.arrowPrevSampler = this.seamlessPrev ? old?.sampler : undefined;
 				this.particlePrev = undefined; // seamless particles sample the target field
-				if (this.seamlessPrev) {
-					this.fadeStart = performance.now();
-				} else {
-					this.beginCrossfade();
-				}
 				this.current = undefined;
 				this.previous = undefined;
-				this.heldMix = undefined;
+				this.heldMix = frame.from?.factor;
 				this.seamless = frame;
 				if (this.pendingSeamless === frame) this.pendingSeamless = undefined;
 				this.arrowGeneration++;
@@ -797,7 +838,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		return out;
 	}
 
-	/** True when every loaded sub-layer of `next` carries the same value arrays as `old`. */
+	/**
+	 * True when every loaded sub-layer of `next` carries the same value arrays
+	 * as `old`, for both timesteps when either is a held pair.
+	 */
 	private sameSeamlessData(old: SeamlessFrame, next: SeamlessFrame): boolean {
 		if (old.domain.value !== next.domain.value) return false;
 		if (old.request.dataOptions.variable !== next.request.dataOptions.variable) return false;
@@ -809,6 +853,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (oldEntry?.status !== 'loaded' || oldEntry.data?.values !== entry.data.values) {
 				return false;
 			}
+			if (oldEntry.from?.values !== entry.from?.values) return false;
 		}
 		return loaded > 0;
 	}
@@ -817,17 +862,39 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private seamlessBlendSnapshot(
 		old: SeamlessFrame | undefined
 	): Map<string, Float32Array> | undefined {
-		if (!old || !this.seamlessPrev || this.fadeMs <= 0) return undefined;
-		const mix = (performance.now() - this.fadeStart) / this.fadeMs;
-		if (mix <= 0 || mix >= 1) return undefined;
+		if (!old || this.fadeMs <= 0) return undefined;
+		if (!old.from && !this.seamlessPrev) return undefined;
+		const mix = this.seamlessMix(old);
+		// A held pair can rest at 0, where the screen shows its first timestep.
+		if (mix >= 1 || (mix <= 0 && !old.from)) return undefined;
 		const out = new Map<string, Float32Array>();
-		for (const [domainValue, prev] of this.seamlessPrev) {
-			const entry = old.entries.get(domainValue);
-			const to = entry?.status === 'loaded' ? entry.data?.values : undefined;
-			if (!to || to.length !== prev.values.length) continue;
+		for (const [domainValue, entry] of old.entries) {
+			const prev = this.seamlessPrevValues(old, domainValue);
+			const to = entry.status === 'loaded' ? entry.data?.values : undefined;
+			if (!prev || !to || to.length !== prev.values.length) continue;
 			out.set(domainValue, WeatherGpuLayer.lerpValues(prev.values, to, mix));
 		}
 		return out.size > 0 ? out : undefined;
+	}
+
+	/** Progress 0..1 of a composite's temporal blend, the counterpart of blendMix. */
+	private seamlessMix(frame: SeamlessFrame): number {
+		// A first load draws before its commit sets the factor.
+		if (frame.from) return this.heldMix ?? frame.from.factor;
+		return Math.min(1, (performance.now() - this.fadeStart) / this.fadeMs);
+	}
+
+	/**
+	 * The values a sub-layer blends from: the first timestep of a held pair,
+	 * else what the timed morph replaced.
+	 */
+	private seamlessPrevValues(
+		frame: SeamlessFrame,
+		domainValue: string
+	): { values: Float32Array; nx: number; ny: number } | undefined {
+		if (!frame.from) return this.seamlessPrev?.get(domainValue);
+		const from = frame.entries.get(domainValue)?.from;
+		return from && { values: from.values, nx: from.gridUniforms.nx, ny: from.gridUniforms.ny };
 	}
 
 	/** Keep the visual being replaced for a dissolve (variable/domain switch). */
@@ -1092,7 +1159,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			};
 			// Morph the coarse isolines with the temporal blend, like the raster.
 			let prevTexture: WebGLTexture | undefined;
-			const prev = mix < 1 ? this.seamlessPrev?.get(data.domain.value) : undefined;
+			const prev = mix < 1 ? this.seamlessPrevValues(frame, data.domain.value) : undefined;
 			if (prev && prev.nx === g.nx && prev.ny === g.ny) {
 				const prevDs = downsampleRegular(prev.values, g.nx, g.ny, factor, skipX, skipY);
 				if (prevDs) prevTexture = renderer.getValueTexture(prevDs.values, prevDs.nx, prevDs.ny);
@@ -1520,8 +1587,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		if (!still) void this.ensureSeamlessLoads(frame, zoom);
 
 		let mix = 1;
-		if (!still && this.seamlessPrev) {
-			mix = Math.min(1, (performance.now() - this.fadeStart) / this.fadeMs);
+		if (!still && frame.from) {
+			// A held pair rests at its factor: nothing animates, nothing expires.
+			mix = this.seamlessMix(frame);
+		} else if (!still && this.seamlessPrev) {
+			mix = this.seamlessMix(frame);
 			if (mix < 1) {
 				this.map!.triggerRepaint(); // keep animating the blend
 			} else {
@@ -1565,6 +1635,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 
 		const drawLayers: GpuLayerDraw[] = [];
 		const drawnData: GpuSeamlessLayerData[] = [];
+		const drawnFrom: GpuSeamlessLayerData[] = [];
 		let finestScaleFactor: number | undefined;
 		for (const layerDef of frame.domain.layers) {
 			const entry = frame.entries.get(layerDef.domainValue);
@@ -1579,7 +1650,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (reveal <= 0.001) continue;
 			const data = entry.data;
 			const g = data.gridUniforms;
-			const prev = mix < 1 ? this.seamlessPrev?.get(layerDef.domainValue) : undefined;
+			const prev = mix < 1 ? this.seamlessPrevValues(frame, layerDef.domainValue) : undefined;
 			drawLayers.push({
 				gridUniforms: g,
 				valuesTexture: renderer.getValueTexture(data.values, g.nx, g.ny, data.stateKey),
@@ -1587,6 +1658,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				reveal: isBase ? undefined : reveal
 			});
 			drawnData.push(data);
+			if (entry.from) drawnFrom.push(entry.from);
 			finestScaleFactor ??= data.scaleFactor;
 		}
 		if (drawLayers.length === 0) return;
@@ -1653,7 +1725,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		}
 
 		if (!still && this.arrows) {
-			this.updateSeamlessSampler(frame, drawnData);
+			this.updateSeamlessSampler(frame, drawnData, drawnFrom);
+			if (frame.from) this.arrowPrevSampler = frame.fromSampler;
 			this.drawArrowPass(gl, projection, frame.sampler, mix, opacity, frame);
 		}
 		if (!still) {
@@ -1755,7 +1828,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		signal?: AbortSignal
 	): Promise<Map<string, { values: Float32Array; nx: number; ny: number }> | undefined> {
 		const old = this.seamless;
-		if (!old || old === frame || this.fadeMs <= 0) return undefined;
+		// A held pair brings its own blend origin.
+		if (!old || old === frame || frame.from || this.fadeMs <= 0) return undefined;
 		if (old.domain.value !== frame.domain.value) return undefined;
 		if (old.request.dataOptions.variable !== frame.request.dataOptions.variable) return undefined;
 
@@ -1794,25 +1868,33 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		return recropped.size > 0 ? recropped : undefined;
 	}
 
-	/** Rebuild the composite wind sampler when the drawn sub-layer set changes. */
-	private updateSeamlessSampler(frame: SeamlessFrame, drawn: GpuSeamlessLayerData[]): void {
+	/**
+	 * Rebuild the composite wind sampler when the drawn sub-layer set changes,
+	 * and the one over the first timesteps of a held pair with it.
+	 */
+	private updateSeamlessSampler(
+		frame: SeamlessFrame,
+		drawn: GpuSeamlessLayerData[],
+		drawnFrom: GpuSeamlessLayerData[]
+	): void {
 		const key = drawn.map((data) => data.domain.value).join('|');
 		if (frame.samplerKey === key) return;
 		frame.samplerKey = key;
 		this.arrowGeneration++;
 
-		if (drawn.length === 0 || !drawn.some((data) => data.data.directions)) {
-			frame.sampler = undefined;
-			return;
-		}
-		// The tile worker's own samplers over the same layer structures, so
-		// arrows switch sub-domain exactly where the CPU path does.
-		const renderData: LayerRenderData[] = drawn.map((data) => ({
-			domain: data.domain,
-			data: data.data,
-			ranges: data.ranges
-		}));
-		frame.sampler = createSamplers(renderData, frame.interpolation).sampleVector;
+		const samplerOf = (layers: GpuSeamlessLayerData[]): ArrowSampler | undefined => {
+			if (layers.length === 0 || !layers.some((data) => data.data.directions)) return undefined;
+			// The tile worker's own samplers over the same layer structures, so
+			// arrows switch sub-domain exactly where the CPU path does.
+			const renderData: LayerRenderData[] = layers.map((data) => ({
+				domain: data.domain,
+				data: data.data,
+				ranges: data.ranges
+			}));
+			return createSamplers(renderData, frame.interpolation).sampleVector;
+		};
+		frame.sampler = samplerOf(drawn);
+		frame.fromSampler = samplerOf(drawnFrom);
 	}
 
 	/**
@@ -2024,17 +2106,30 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		activeLayerCount: number,
 		signal?: AbortSignal
 	): Promise<void> {
-		let data: GpuSeamlessLayerData | null;
-		try {
-			data = await loadSeamlessLayer(
-				frame.request,
+		// A held pair loads both timesteps on the exact current crop, like the
+		// single-domain pair, and keeps the data of both resident.
+		const from = frame.from && {
+			...frame.from.request,
+			dataOptions: {
+				...frame.from.request.dataOptions,
+				bounds: frame.request.dataOptions.bounds
+			}
+		};
+		const load = (request: ParsedRequest): Promise<GpuSeamlessLayerData | null> =>
+			loadSeamlessLayer(
+				request,
 				frame.domain,
 				layerDef,
 				isGlobal,
 				this.settings,
-				activeLayerCount,
-				signal
+				from ? activeLayerCount * 2 : activeLayerCount,
+				signal,
+				from !== undefined
 			);
+		let data: GpuSeamlessLayerData | null;
+		let fromData: GpuSeamlessLayerData | null = null;
+		try {
+			[data, fromData] = await Promise.all([load(frame.request), from ? load(from) : null]);
 		} catch (error) {
 			// An abort is not a failed layer: the placeholder goes, so a later
 			// ensureSeamlessLoads can load it instead of finding it skipped.
@@ -2045,6 +2140,15 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		}
 		// superseded by a newer setUrl
 		if (this.seamless !== frame && this.pendingSeamless !== frame) return;
+		// A sub-layer with one timestep of a held pair only (past its forecast
+		// horizon, or a failed load) is left out: drawn alone it would show that
+		// timestep whatever the factor.
+		if (
+			from &&
+			(!data || !fromData || geometryKey(fromData.gridUniforms) !== geometryKey(data.gridUniforms))
+		) {
+			data = null;
+		}
 		if (data) {
 			// Stream the texture upload in chunks before the entry becomes drawable.
 			if (this.renderer) {
@@ -2054,12 +2158,13 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				if (directions && this.particlesReadDirections(g)) {
 					await this.renderer.warmValueTexture(directions, g.nx, g.ny);
 				}
+				if (fromData) await this.renderer.warmValueTexture(fromData.values, g.nx, g.ny);
 			}
 			if (this.seamless !== frame && this.pendingSeamless !== frame) return;
 		}
 		frame.entries.set(
 			layerDef.domainValue,
-			data ? { status: 'loaded', data } : { status: 'skipped' }
+			data ? { status: 'loaded', data, from: fromData ?? undefined } : { status: 'skipped' }
 		);
 		this.map?.triggerRepaint();
 	}

@@ -48,6 +48,8 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   loading anything, so a time slider can stop anywhere in between. This is a
   linear blend of the two fields, not a forecast for that time: a moving
   shower fades between its two positions instead of travelling.
+  A seamless composite holds the pair per sub-layer; one that has only one of
+  the two timesteps (past its forecast horizon) is left out for that pair.
 - **No stale tiles**: zoom/pan re-evaluates every pixel each frame.
 - **prepareUrl/commit**: the load resolves to a commit callback so a host can
   prepare several layers and commit them in the same frame; `setUrl` is
@@ -127,7 +129,8 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
 
 ## Known gaps
 
-- `setUrlPair` only takes single domains; a seamless composite rejects it.
+- Wind particles over a seamless composite do not blend timesteps: in a pair
+  held by `setUrlPair` they follow its second timestep whatever the factor.
 - Banded (non-blend) colour scales sample a 2048-texel LUT with NEAREST, so
   band edges are quantised to `range/2048`; visually identical in practice,
   but an exact in-shader breakpoint search is the precise fix.
