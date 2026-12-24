@@ -2,6 +2,7 @@ import { GridFactory } from '../grids/factory';
 import { onGridLoadProgress, registerGeometry, setTriangulator } from '../grids/latband/geometry';
 import type { GridLoadProgress } from '../grids/latband/geometry';
 import { LatBandGrid, parseLatBand } from '../grids/latband/latband';
+import { NO_CELL, POLYGON_CORNERS } from '../grids/latband/triangulation';
 import { lat2tile, lon2tile, tile2lat, tile2lon } from '../utils/math';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -317,18 +318,24 @@ describe('LatBandGrid', () => {
 	});
 });
 
-// Every directed edge of a triangulation with the far corner across it, and
-// the triangle's own corner opposite it.
-const edgesOf = (triangles: Uint32Array, neighbours: Uint32Array) => {
-	const edges = new Map<string, Array<{ opposite: number; across: number }>>();
-	for (let t = 0; t < triangles.length / 3; t++) {
-		for (let k = 0; k < 3; k++) {
-			const a = triangles[3 * t + k];
-			const b = triangles[3 * t + ((k + 1) % 3)];
+// The corners of every polygon of a mesh, and how many polygons each edge
+// borders.
+const ringsOf = (polygons: Uint32Array) => {
+	const rings: number[][] = [];
+	for (let p = 0; p < polygons.length / POLYGON_CORNERS; p++) {
+		const ring = [...polygons.subarray(POLYGON_CORNERS * p, POLYGON_CORNERS * (p + 1))];
+		rings.push(ring.filter((cell) => cell !== NO_CELL));
+	}
+	return rings;
+};
+const edgesOf = (rings: number[][]) => {
+	const edges = new Map<string, number>();
+	for (const ring of rings) {
+		ring.forEach((a, k) => {
+			const b = ring[(k + 1) % ring.length];
 			const key = a < b ? `${a},${b}` : `${b},${a}`;
-			const entry = { opposite: triangles[3 * t + ((k + 2) % 3)], across: neighbours[3 * t + k] };
-			edges.set(key, [...(edges.get(key) ?? []), entry]);
-		}
+			edges.set(key, (edges.get(key) ?? 0) + 1);
+		});
 	}
 	return edges;
 };
@@ -350,23 +357,22 @@ const honeycombFile = writeLatBand(honeycombPoints, 3600, false);
 describe('triangulation', () => {
 	test('closes a global grid into 2N - 4 triangles, sorted by their lowest record', () => {
 		const index = parseLatBand(globalFile);
-		const { triangles, neighbours, triangleStart } = LatBandGrid.triangulate(globalFile);
-		expect(triangles.length / 3).toBe(2 * index.count - 4);
-		expect(triangleStart.length).toBe(index.count + 1);
-		expect(triangleStart[index.count]).toBe(triangles.length / 3);
+		const { polygons, polygonStart } = LatBandGrid.triangulate(globalFile);
+		// Scattered centres: hardly any four on a circle, so mostly triangles.
+		const rings = ringsOf(polygons);
+		expect(rings.reduce((sum, ring) => sum + ring.length - 2, 0)).toBe(2 * index.count - 4);
+		expect(rings.filter((ring) => ring.length === 3).length).toBeGreaterThan(index.count);
+		expect(polygonStart.length).toBe(index.count + 1);
+		expect(polygonStart[index.count]).toBe(rings.length);
 		const recordOf = new Uint32Array(index.count);
 		for (let r = 0; r < index.count; r++) recordOf[index.ids[4 * r + 3]] = r;
-		for (let t = 0; t < triangles.length / 3; t++) {
-			const lowest = Math.min(...[0, 1, 2].map((k) => recordOf[triangles[3 * t + k]]));
-			expect(t).toBeGreaterThanOrEqual(triangleStart[lowest]);
-			expect(t).toBeLessThan(triangleStart[lowest + 1]);
-		}
-		// Closed: every edge has two sides, each seeing the other's far corner.
-		for (const [, sides] of edgesOf(triangles, neighbours)) {
-			expect(sides.length).toBe(2);
-			expect(sides[0].across).toBe(sides[1].opposite);
-			expect(sides[1].across).toBe(sides[0].opposite);
-		}
+		rings.forEach((ring, p) => {
+			const lowest = Math.min(...ring.map((cell) => recordOf[cell]));
+			expect(p).toBeGreaterThanOrEqual(polygonStart[lowest]);
+			expect(p).toBeLessThan(polygonStart[lowest + 1]);
+		});
+		// Closed: every edge has two sides.
+		for (const sides of edgesOf(rings).values()) expect(sides).toBe(2);
 	});
 
 	test('keeps the centres in Web Mercator', () => {
@@ -382,20 +388,18 @@ describe('triangulation', () => {
 		const points = latticePoints.filter(([lat, lon]) => !(lat > 43 && lat < 47 && lon > 9));
 		const file = writeLatBand(points, 720, false);
 		const spacing = parseLatBand(file).spacing;
-		const { triangles, neighbours } = LatBandGrid.triangulate(file);
+		const rings = ringsOf(LatBandGrid.triangulate(file).polygons);
 		const maxChord2 = 4 * Math.sin((Math.sqrt(3) * 1.5 * spacing) / 2) ** 2;
-		for (let t = 0; t < triangles.length / 3; t++) {
-			for (let k = 0; k < 3; k++) {
-				const [aLat, aLon] = points[triangles[3 * t + k]];
-				const [bLat, bLon] = points[triangles[3 * t + ((k + 1) % 3)]];
+		for (const ring of rings) {
+			ring.forEach((cell, k) => {
+				const [aLat, aLon] = points[cell];
+				const [bLat, bLon] = points[ring[(k + 1) % ring.length]];
 				expect(chord2(aLat, aLon, bLat, bLon)).toBeLessThanOrEqual(maxChord2 * (1 + 1e-6));
-			}
+			});
 		}
-		// The outline's edges see their own opposite corner.
-		const sides = [...edgesOf(triangles, neighbours).values()];
-		const outline = sides.filter((edge) => edge.length === 1);
+		// The outline, bay included, is made of edges with one side.
+		const outline = [...edgesOf(rings).values()].filter((sides) => sides === 1);
 		expect(outline.length).toBeGreaterThan(50);
-		for (const [side] of outline) expect(side.across).toBe(side.opposite);
 		// Inside the bay, far from any centre, there is no cell to interpolate.
 		const grid = new LatBandGrid({ ...latticeData, nx: points.length }, file);
 		const field = new Float32Array(points.map(([lat, lon]) => 2 * lat + 3 * lon));
@@ -403,50 +407,90 @@ describe('triangulation', () => {
 		expect(grid.getLinearInterpolatedValue(field, 45, 5)).toBeCloseTo(105, 2);
 	});
 
-	test('the nearest centre is a corner or across an edge of the triangle', () => {
-		const { triangles, neighbours, mercator } = LatBandGrid.triangulate(honeycombFile);
-		const px = (i: number) => mercator[2 * i];
-		const py = (i: number) => mercator[2 * i + 1];
-		const nearest = (points: number[], x: number, y: number) =>
-			Math.min(...points.map((i) => (px(i) - x) ** 2 + (py(i) - y) ** 2));
-		const all = honeycombPoints.map((_, i) => i);
-		const inner = [lon2tile(1.8, 0), lon2tile(3.2, 0)];
-		let samples = 0;
-		let cornerMisses = 0;
-		let candidateMisses = 0;
-		for (let t = 0; t < triangles.length / 3; t++) {
-			const corners = [0, 1, 2].map((k) => triangles[3 * t + k]);
-			const across = [0, 1, 2].map((k) => neighbours[3 * t + k]);
-			const cx = corners.reduce((sum, i) => sum + px(i), 0) / 3;
-			const cy = corners.reduce((sum, i) => sum + py(i), 0) / 3;
-			if (cx < inner[0] || cx > inner[1] || cy < lat2tile(2.5, 0) || cy > lat2tile(1, 0)) continue;
-			for (const [a, b] of [
-				[0.2, 0.2],
-				[0.6, 0.1],
-				[0.1, 0.7],
-				[0.45, 0.45]
-			]) {
-				const [p0, p1, p2] = corners;
-				const x = px(p0) + a * (px(p1) - px(p0)) + b * (px(p2) - px(p0));
-				const y = py(p0) + a * (py(p1) - py(p0)) + b * (py(p2) - py(p0));
-				const best = nearest(all, x, y);
-				samples++;
-				if (nearest(corners, x, y) > best * (1 + 1e-6)) cornerMisses++;
-				if (nearest([...corners, ...across], x, y) > best * (1 + 1e-6)) candidateMisses++;
+	test('merges the centres around an ICON vertex into one hexagon', () => {
+		const { polygons, centres, mercator } = LatBandGrid.triangulate(honeycombFile);
+		const rings = ringsOf(polygons);
+		// One hexagon per inner vertex of the 20 x 20 tiling; the rest is outline.
+		expect(rings.filter((ring) => ring.length === 6).length).toBe(19 * 19);
+		expect(rings.every((ring) => ring.length <= 6)).toBe(true);
+		rings.forEach((ring, p) => {
+			// In ring order: neighbours are one side of the tiling's hexagon apart.
+			if (ring.length === 6) {
+				ring.forEach((cell, k) => {
+					const next = ring[(k + 1) % 6];
+					const [aLat, aLon] = honeycombPoints[cell];
+					const [bLat, bLon] = honeycombPoints[next];
+					expect(Math.hypot(aLat - bLat, aLon - bLon)).toBeLessThan(0.13);
+				});
 			}
-		}
-		expect(samples).toBeGreaterThan(100);
-		// The corners alone miss on this lattice; with the centres across the
-		// edges the nearest one is always among the candidates.
-		expect(cornerMisses).toBeGreaterThan(0);
-		expect(candidateMisses).toBe(0);
+			const mean = (axis: number) =>
+				ring.reduce((sum, cell) => sum + mercator[2 * cell + axis], 0) / ring.length;
+			expect(centres[2 * p]).toBeCloseTo(mean(0), 6);
+			expect(centres[2 * p + 1]).toBeCloseTo(mean(1), 6);
+		});
+	});
+
+	test('interpolates a hexagon as a fan around the mean of its corners', () => {
+		const grid = new LatBandGrid({ ...latticeData, nx: honeycombPoints.length }, honeycombFile);
+		const field = new Float32Array(honeycombPoints.map(() => 10 * random()));
+		const { polygons, centres } = grid.triangulation;
+		const lat = (y: number) => tile2lat(y, 0);
+		const lon = (x: number) => tile2lon(x, 0);
+		let hexagons = 0;
+		const rings = ringsOf(polygons);
+		const edges = edgesOf(rings);
+		rings.forEach((ring, p) => {
+			if (ring.length !== 6) return;
+			hexagons++;
+			const mean = ring.reduce((sum, cell) => sum + field[cell], 0) / 6;
+			const [cx, cy] = [centres[2 * p], centres[2 * p + 1]];
+			expect(grid.getLinearInterpolatedValue(field, lat(cy), lon(cx))).toBeCloseTo(mean, 3);
+			ring.forEach((cell, k) => {
+				const next = ring[(k + 1) % 6];
+				const [aLat, aLon] = honeycombPoints[cell];
+				const [bLat, bLon] = honeycombPoints[next];
+				const [ax, ay] = [lon2tile(aLon, 0), lat2tile(aLat, 0)];
+				const [bx, by] = [lon2tile(bLon, 0), lat2tile(bLat, 0)];
+				// Linear between two neighbouring centres, whatever the other four
+				// hold (on the outline the midpoint may fall just off the mesh)
+				if (edges.get(cell < next ? `${cell},${next}` : `${next},${cell}`) === 2) {
+					expect(
+						grid.getLinearInterpolatedValue(field, lat((ay + by) / 2), lon((ax + bx) / 2))
+					).toBeCloseTo((field[cell] + field[next]) / 2, 2);
+				}
+				// and halfway to the centre, halfway to the mean.
+				expect(
+					grid.getLinearInterpolatedValue(field, lat((ay + cy) / 2), lon((ax + cx) / 2))
+				).toBeCloseTo((field[cell] + mean) / 2, 2);
+			});
+		});
+		expect(hexagons).toBe(19 * 19);
+	});
+
+	test('a cell without a value leaves the fan to the others', () => {
+		const grid = new LatBandGrid({ ...latticeData, nx: honeycombPoints.length }, honeycombFile);
+		const { polygons, centres } = grid.triangulation;
+		const p = ringsOf(polygons).findIndex((ring) => ring.length === 6);
+		const ring = ringsOf(polygons)[p];
+		const field = new Float32Array(honeycombPoints.length).fill(1);
+		ring.forEach((cell, k) => (field[cell] = k));
+		field[ring[0]] = NaN;
+		// Between corners 2 and 3, a quarter of the way to the centre
+		const [aLat, aLon] = honeycombPoints[ring[2]];
+		const [bLat, bLon] = honeycombPoints[ring[3]];
+		const x = 0.75 * lon2tile((aLon + bLon) / 2, 0) + 0.25 * centres[2 * p];
+		const y = (0.75 * (lat2tile(aLat, 0) + lat2tile(bLat, 0))) / 2 + 0.25 * centres[2 * p + 1];
+		expect(grid.getLinearInterpolatedValue(field, tile2lat(y, 0), tile2lon(x, 0))).toBeCloseTo(
+			0.75 * 2.5 + 0.25 * 3,
+			3
+		);
 	});
 });
 
-describe('triangle ranges', () => {
-	test('cover every triangle with a corner in the box, once', () => {
+describe('polygon ranges', () => {
+	test('cover every polygon with a corner in the box, once', () => {
 		const grid = new LatBandGrid(globalData, globalFile);
-		const { triangles } = grid.triangulation;
+		const rings = ringsOf(grid.triangulation.polygons);
 		for (const [west, south, east, north] of [
 			[-20, 30, 40, 60],
 			[170, -10, 200, 10],
@@ -455,19 +499,19 @@ describe('triangle ranges', () => {
 			[-400, -90, 400, 90]
 		]) {
 			const visited = new Set<number>();
-			grid.forEachTriangleRange(south, west, north, east, (first, end) => {
-				for (let t = first; t < end; t++) {
-					expect(visited.has(t)).toBe(false);
-					visited.add(t);
+			grid.forEachPolygonRange(south, west, north, east, (first, end) => {
+				for (let p = first; p < end; p++) {
+					expect(visited.has(p)).toBe(false);
+					visited.add(p);
 				}
 			});
-			for (let t = 0; t < triangles.length / 3; t++) {
-				const inside = [0, 1, 2].some((k) => {
-					const [lat, lon] = globalPoints[triangles[3 * t + k]];
+			rings.forEach((ring, p) => {
+				const inside = ring.some((cell) => {
+					const [lat, lon] = globalPoints[cell];
 					return lat >= south && lat <= north && (((lon - west) % 360) + 360) % 360 <= east - west;
 				});
-				if (inside) expect(visited.has(t)).toBe(true);
-			}
+				if (inside) expect(visited.has(p)).toBe(true);
+			});
 		}
 	});
 });
@@ -499,7 +543,7 @@ describe('GridFactory', () => {
 		expect(triangulate).toHaveBeenCalledTimes(1);
 		const [{ geometry }] = GridFactory.sharedGeometry(data);
 		expect(new Uint8Array(geometry.buffer)).toEqual(new Uint8Array(globalFile));
-		expect(geometry.triangulation.triangles.length / 3).toBe(2 * 4000 - 4);
+		expect(geometry.triangulation.mercator.length / 2).toBe(4000);
 		vi.unstubAllGlobals();
 	});
 

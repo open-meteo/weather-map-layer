@@ -10,6 +10,8 @@ import { GridInterface, GridPoint } from '../interface';
 import {
 	type BufferConstructor,
 	type LatBandTriangulation,
+	NO_CELL,
+	POLYGON_CORNERS,
 	triangulateLatBand
 } from './triangulation';
 
@@ -29,11 +31,13 @@ import { Bounds, DimensionRange, InterpolationMethod, LatBandGridData } from '..
 //     edge, offset by half the difference of the two centre-to-edge distances
 //     (a few percent of a cell on ICON grids), so the triangles are reproduced
 //     up to that shift.
-//   - 'linear' (also used for cubic/monotone) is barycentric interpolation on
-//     the Delaunay triangulation of the centres, i.e. the dual mesh, so it is
-//     exact at every cell centre and linear in between. The triangulation is
-//     computed once per grid (triangulation.ts) and shared with the GPU layer,
-//     so tiles and GPU interpolate on the same triangles, at every zoom.
+//   - 'linear' (also used for cubic/monotone) interpolates on the Delaunay
+//     cells of the centres, i.e. the dual mesh: hexagons on an ICON grid, each
+//     drawn as a fan of triangles around its centre, which carries the mean
+//     of its corners. It is exact at every cell centre and linear along the
+//     line between two neighbouring ones. The mesh is computed once per grid
+//     (triangulation.ts), so tiles and point values use the same one, at
+//     every zoom.
 // A coordinate more than 1.5 cell spacings from any centre belongs to no cell
 // (the API's acceptance radius for ICON), which bounds a limited-area grid
 // half a cell beyond its outermost centres.
@@ -361,18 +365,14 @@ export class LatBandGrid implements GridInterface {
 	}
 
 	/**
-	 * Barycentric interpolation on the triangle of the grid triangulation (the
-	 * dual mesh) containing the point, the same triangle the tiles and the GPU
-	 * layer fill. Falls back to inverse-distance weighting when no such triangle
-	 * exists (edge of a limited-area grid, missing values).
+	 * Barycentric interpolation on the fan triangle of the grid's mesh (the
+	 * dual mesh) containing the point, the same triangle the tiles fill. Falls
+	 * back to inverse-distance weighting when no such triangle exists (edge of
+	 * a limited-area grid, missing values).
 	 */
 	private interpolate(values: Float32Array, lat: number, lon: number, angular: boolean): number {
 		if (this.search(lat, lon, true) < 0) return NaN;
-		let [ids, weights] = this.locate(lat, lon) ?? [[], []];
-		if (ids.some((id) => !isFinite(values[id - this.nxStart]))) {
-			ids = [];
-			weights = [];
-		}
+		const [ids, weights] = this.locate(values, lat, lon) ?? [[], []];
 		if (ids.length === 0) {
 			// inverse-distance weighting over the nearest finite values
 			for (let i = 0; i < this.candCount && ids.length < 4; i++) {
@@ -405,40 +405,51 @@ export class LatBandGrid implements GridInterface {
 	}
 
 	/**
-	 * The cells and barycentric weights of the triangle containing a
-	 * coordinate, in Web Mercator like the tiles, or undefined off the
-	 * triangulation (and past the mercator limit, where triangles are flat).
+	 * The cells and weights of the fan triangle containing a coordinate, in
+	 * Web Mercator like the tiles: its two corners, and the polygon's cells for
+	 * the share of the centre. Undefined off the mesh, where a corner has no
+	 * value, and past the mercator limit, where triangles are flat.
 	 */
-	private locate(lat: number, lon: number): [number[], number[]] | undefined {
-		const { triangles, mercator } = this.triangulation;
+	private locate(values: Float32Array, lat: number, lon: number): [number[], number[]] | undefined {
+		const { polygons, centres, mercator } = this.triangulation;
 		const qx = normalizeLon(lon) / 360 + 0.5;
 		const sinLat = Math.sin(degreesToRadians(lat));
 		const qy = 0.5 - Math.max(-Math.PI, Math.min(Math.PI, Math.atanh(sinLat))) / (2 * Math.PI);
 		// on an edge, float32 positions may leave both sides slightly negative
 		const tolerance = -1e-6;
+		const finite = (cell: number): boolean => isFinite(values[cell - this.nxStart]);
 		let found: [number[], number[]] | undefined;
-		this.forEachTriangleRange(lat, lon, lat, lon, (first, end) => {
-			for (let t = first; t < end; t++) {
-				const a = triangles[3 * t];
-				const b = triangles[3 * t + 1];
-				const c = triangles[3 * t + 2];
-				const ax = mercator[2 * a] - Math.round(mercator[2 * a] - qx);
-				const bx = mercator[2 * b] - Math.round(mercator[2 * b] - qx);
-				const cx = mercator[2 * c] - Math.round(mercator[2 * c] - qx);
-				const ay = mercator[2 * a + 1];
-				const by = mercator[2 * b + 1];
-				const cy = mercator[2 * c + 1];
-				const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
-				if (d === 0) continue;
-				const l0 = ((by - cy) * (qx - cx) + (cx - bx) * (qy - cy)) / d;
-				const l1 = ((cy - ay) * (qx - cx) + (ax - cx) * (qy - cy)) / d;
-				const l2 = 1 - l0 - l1;
-				if (l0 < tolerance || l1 < tolerance || l2 < tolerance) continue;
-				found = [
-					[a, b, c],
-					[l0, l1, l2]
-				];
-				return false;
+		this.forEachPolygonRange(lat, lon, lat, lon, (first, end) => {
+			for (let p = first; p < end; p++) {
+				const ring = POLYGON_CORNERS * p;
+				let corners = POLYGON_CORNERS;
+				while (polygons[ring + corners - 1] === NO_CELL) corners--;
+				const cx = centres[2 * p] - Math.round(centres[2 * p] - qx);
+				const cy = centres[2 * p + 1];
+				for (let k = 0; k < corners; k++) {
+					const a = polygons[ring + k];
+					const b = polygons[ring + ((k + 1) % corners)];
+					const ax = mercator[2 * a] - Math.round(mercator[2 * a] - qx);
+					const bx = mercator[2 * b] - Math.round(mercator[2 * b] - qx);
+					const ay = mercator[2 * a + 1];
+					const by = mercator[2 * b + 1];
+					const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+					if (d === 0) continue;
+					const l0 = ((by - cy) * (qx - cx) + (cx - bx) * (qy - cy)) / d;
+					const l1 = ((cy - ay) * (qx - cx) + (ax - cx) * (qy - cy)) / d;
+					const l2 = 1 - l0 - l1;
+					if (l0 < tolerance || l1 < tolerance || l2 < tolerance) continue;
+					if (!finite(a) || !finite(b)) continue;
+					// the centre is the mean of the polygon's cells with a value
+					const ids = [a, b];
+					const weights = [l0, l1];
+					for (let i = 0; i < corners; i++) {
+						if (finite(polygons[ring + i])) ids.push(polygons[ring + i]);
+					}
+					for (let i = 2; i < ids.length; i++) weights.push(l2 / (ids.length - 2));
+					found = [ids, weights];
+					return false;
+				}
 			}
 		});
 		return found;
@@ -540,20 +551,20 @@ export class LatBandGrid implements GridInterface {
 	}
 
 	/**
-	 * Visits every triangle that may overlap the lat/lon box, as ranges
-	 * [first, end) of the triangulation, until the callback returns false.
-	 * Triangles are sorted by their lowest record and records are stored bucket
-	 * by bucket, so the buckets within one longest edge of the box hold the
-	 * lowest corner of every such triangle, and a run of buckets is one range.
+	 * Visits every polygon that may overlap the lat/lon box, as ranges
+	 * [first, end) of the mesh, until the callback returns false. Polygons are
+	 * sorted by their lowest record and records are stored bucket by bucket, so
+	 * the buckets within one longest edge of the box hold the lowest corner of
+	 * every such polygon, and a run of buckets is one range.
 	 */
-	forEachTriangleRange(
+	forEachPolygonRange(
 		south: number,
 		west: number,
 		north: number,
 		east: number,
 		callback: (first: number, end: number) => void | false
 	): void {
-		const { triangleStart } = this.triangulation;
+		const { polygonStart } = this.triangulation;
 		const { directory } = this.index;
 		const margin = radiansToDegrees(this.triangleReach);
 		const poleward = Math.max(Math.abs(south), Math.abs(north)) + margin;
@@ -564,9 +575,9 @@ export class LatBandGrid implements GridInterface {
 			north + margin,
 			east + marginLon,
 			(first, end) => {
-				const firstTriangle = triangleStart[directory[first]];
-				const endTriangle = triangleStart[directory[end]];
-				if (endTriangle > firstTriangle) return callback(firstTriangle, endTriangle);
+				const firstPolygon = polygonStart[directory[first]];
+				const endPolygon = polygonStart[directory[end]];
+				if (endPolygon > firstPolygon) return callback(firstPolygon, endPolygon);
 			}
 		);
 	}
@@ -619,7 +630,8 @@ export class LatBandGrid implements GridInterface {
 		return out;
 	}
 
-	// The grid's triangles over the tile, Gouraud-filled in pixel space
+	// The grid's polygons over the tile, each a fan of triangles around its
+	// centre, Gouraud-filled in pixel space
 	private rasteriseLinear(
 		values: Float32Array,
 		x: number,
@@ -628,7 +640,7 @@ export class LatBandGrid implements GridInterface {
 		tileSize: number,
 		out: Float32Array
 	): void {
-		const { triangles, mercator } = this.triangulation;
+		const { polygons, centres, mercator } = this.triangulation;
 		const worldPx = 2 ** z * tileSize;
 		const fill = (
 			ax: number,
@@ -664,31 +676,53 @@ export class LatBandGrid implements GridInterface {
 		// tile2lon normalises to [-180, 180), so the east edge of the last column wraps
 		let lonR = tile2lon(x + 1, z);
 		if (lonR <= lonL) lonR += 360;
-		this.forEachTriangleRange(tile2lat(y + 1, z), lonL, tile2lat(y, z), lonR, (first, end) => {
-			for (let t = first; t < end; t++) {
-				const a = triangles[3 * t];
-				const b = triangles[3 * t + 1];
-				const c = triangles[3 * t + 2];
-				const va = values[a - this.nxStart];
-				const vb = values[b - this.nxStart];
-				const vc = values[c - this.nxStart];
-				if (!isFinite(va) || !isFinite(vb) || !isFinite(vc)) continue;
-				const ay = mercator[2 * a + 1] * worldPx - y * tileSize;
-				const by = mercator[2 * b + 1] * worldPx - y * tileSize;
-				const cy = mercator[2 * c + 1] * worldPx - y * tileSize;
-				if (Math.max(ay, by, cy) < 0 || Math.min(ay, by, cy) > tileSize) continue;
-				// the copy of the first corner nearest the tile, the others next to it
-				let ax = mercator[2 * a] * worldPx - x * tileSize;
-				ax -= Math.round((ax - tileSize / 2) / worldPx) * worldPx;
-				let bx = mercator[2 * b] * worldPx - x * tileSize;
-				bx -= Math.round((bx - ax) / worldPx) * worldPx;
-				let cx = mercator[2 * c] * worldPx - x * tileSize;
-				cx -= Math.round((cx - ax) / worldPx) * worldPx;
-				// a triangle across the antimeridian also shows on the far side of a
+		// corner positions and values of the polygon at hand
+		const xs = new Float64Array(POLYGON_CORNERS);
+		const ys = new Float64Array(POLYGON_CORNERS);
+		const vs = new Float64Array(POLYGON_CORNERS);
+		this.forEachPolygonRange(tile2lat(y + 1, z), lonL, tile2lat(y, z), lonR, (first, end) => {
+			for (let p = first; p < end; p++) {
+				const ring = POLYGON_CORNERS * p;
+				// the copy of the centre nearest the tile, the corners next to it
+				let cx = centres[2 * p] * worldPx - x * tileSize;
+				cx -= Math.round((cx - tileSize / 2) / worldPx) * worldPx;
+				const cy = centres[2 * p + 1] * worldPx - y * tileSize;
+				let corners = 0;
+				let valued = 0;
+				let sum = 0;
+				let minX = cx;
+				let maxX = cx;
+				let minY = cy;
+				let maxY = cy;
+				for (; corners < POLYGON_CORNERS && polygons[ring + corners] !== NO_CELL; corners++) {
+					const cell = polygons[ring + corners];
+					let px = mercator[2 * cell] * worldPx - x * tileSize;
+					px -= Math.round((px - cx) / worldPx) * worldPx;
+					const py = mercator[2 * cell + 1] * worldPx - y * tileSize;
+					xs[corners] = px;
+					ys[corners] = py;
+					vs[corners] = values[cell - this.nxStart];
+					if (isFinite(vs[corners])) {
+						valued++;
+						sum += vs[corners];
+					}
+					minX = Math.min(minX, px);
+					maxX = Math.max(maxX, px);
+					minY = Math.min(minY, py);
+					maxY = Math.max(maxY, py);
+				}
+				if (valued < 2 || maxY < 0 || minY > tileSize) continue;
+				// the centre carries the mean of the cells with a value
+				const vc = sum / valued;
+				// a polygon across the antimeridian also shows on the far side of a
 				// zoom-0 tile
 				for (let shift = -worldPx; shift <= worldPx; shift += worldPx) {
-					if (Math.max(ax, bx, cx) + shift < 0 || Math.min(ax, bx, cx) + shift > tileSize) continue;
-					fill(ax + shift, ay, bx + shift, by, cx + shift, cy, va, vb, vc);
+					if (maxX + shift < 0 || minX + shift > tileSize) continue;
+					for (let k = 0; k < corners; k++) {
+						const n = (k + 1) % corners;
+						if (!isFinite(vs[k]) || !isFinite(vs[n])) continue;
+						fill(cx + shift, cy, xs[k] + shift, ys[k], xs[n] + shift, ys[n], vc, vs[k], vs[n]);
+					}
 				}
 			}
 		});
