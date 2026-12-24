@@ -558,6 +558,90 @@ describe('triangulation', () => {
 	});
 });
 
+describe('cell outline', () => {
+	const side = 0.2;
+	const height = (side * Math.sqrt(3)) / 2;
+	const grid = new LatBandGrid(
+		{ type: 'latband', nx: honeycombPoints.length, ny: 1, geometry: 'test://honeycomb' },
+		honeycombFile
+	);
+	// the upward triangle of row j, column i of the tiling
+	const upward = (j: number, i: number) => {
+		const x = i * side + (j * side) / 2;
+		return {
+			cell: 2 * (20 * j + i),
+			vertices: [
+				[x, j * height],
+				[x + side, j * height],
+				[x + side / 2, (j + 1) * height]
+			]
+		};
+	};
+	const sorted = (ring: number[][]) => [...ring].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+	test("is the tiling's triangle around the cell centre", () => {
+		const { cell, vertices } = upward(8, 9);
+		const [lat, lon] = honeycombPoints[cell];
+		const ring = grid.getCellPolygon(lat + 0.01, lon - 0.01)!;
+		expect(ring).toHaveLength(4);
+		expect(ring[3]).toEqual(ring[0]);
+		sorted(ring.slice(0, 3)).forEach(([vertexLon, vertexLat], k) => {
+			expect(vertexLon).toBeCloseTo(sorted(vertices)[k][0], 3);
+			expect(vertexLat).toBeCloseTo(sorted(vertices)[k][1], 3);
+		});
+	});
+
+	test('holds the points whose nearest cell it is', () => {
+		const { cell } = upward(5, 12);
+		const [lat, lon] = honeycombPoints[cell];
+		const ring = grid.getCellPolygon(lat, lon)!;
+		// towards each corner, and just past an edge into the neighbour
+		for (const [vertexLon, vertexLat] of ring.slice(0, 3)) {
+			expect(grid.findCell(lat + 0.9 * (vertexLat - lat), lon + 0.9 * (vertexLon - lon))).toBe(
+				cell
+			);
+		}
+		const [[aLon, aLat], [bLon, bLat]] = ring;
+		const pastLat = lat + 1.1 * ((aLat + bLat) / 2 - lat);
+		const pastLon = lon + 1.1 * ((aLon + bLon) / 2 - lon);
+		expect(grid.findCell(pastLat, pastLon)).not.toBe(cell);
+	});
+
+	test('keeps its longitudes with the coordinate in another world copy', () => {
+		const { cell } = upward(8, 9);
+		const [lat, lon] = honeycombPoints[cell];
+		const ring = grid.getCellPolygon(lat, lon)!;
+		const copy = grid.getCellPolygon(lat, lon + 360)!;
+		copy.forEach(([copyLon, copyLat], k) => {
+			expect(copyLon).toBeCloseTo(ring[k][0] + 360, 6);
+			expect(copyLat).toBeCloseTo(ring[k][1], 6);
+		});
+	});
+
+	test('completes a cell on the outline from the vertices it has, and gives none off the grid', () => {
+		// The vertices of the tiling's bottom edge have no full ring of cells:
+		// a downward triangle of row 0 keeps two vertices, an upward one a single.
+		const x = 9 * side;
+		const downward = {
+			cell: 2 * 9 + 1,
+			vertices: [
+				[x + side, 0],
+				[x + side / 2, height],
+				[x + (3 * side) / 2, height]
+			]
+		};
+		for (const { cell, vertices } of [downward, upward(0, 9)]) {
+			const [lat, lon] = honeycombPoints[cell];
+			const ring = grid.getCellPolygon(lat, lon)!;
+			sorted(ring.slice(0, 3)).forEach(([vertexLon, vertexLat], k) => {
+				expect(vertexLon).toBeCloseTo(sorted(vertices)[k][0], 2);
+				expect(vertexLat).toBeCloseTo(sorted(vertices)[k][1], 2);
+			});
+		}
+		expect(grid.getCellPolygon(40, 40)).toBeNull();
+	});
+});
+
 describe('smooth interpolation', () => {
 	const data = { ...latticeData, nx: honeycombPoints.length };
 	// a tile inside the honeycomb, a cell some 40 pixels wide

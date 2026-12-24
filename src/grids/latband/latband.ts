@@ -298,10 +298,58 @@ export class LatBandGrid implements GridInterface {
 		return [...west, ...east, west[0]];
 	}
 
-	getCellPolygon(): Array<[number, number]> | null {
-		// Not derived yet: a native cell is the Voronoi cell of its centre, and
-		// the triangulation has no lookup from a centre to its triangles
-		return null;
+	/**
+	 * The model's triangle around the cell centre nearest to the coordinate.
+	 * Its corners are the vertices of the mesh the model runs on: the centres
+	 * of the polygons the cell is a corner of, where 'nearest' changes cell on
+	 * the map. A polygon of fewer than five cells is no such vertex but a piece
+	 * of the grid's outline (or of a pentagon that did not merge), so a cell on
+	 * the outline has fewer than three. The missing corners follow from the
+	 * cell centre being the triangle's centroid: opposite two known ones, or
+	 * with one known, a third of a turn on from it either way (the triangles
+	 * are close to equilateral, on the map too). Without any, and past the
+	 * mercator limit where the mesh is flat, there is no outline.
+	 */
+	getCellPolygon(lat: number, lon: number): Array<[number, number]> | null {
+		if (Math.abs(lat) > MERCATOR_LAT) return null;
+		const cell = this.findCell(lat, lon);
+		if (cell < 0) return null;
+		const { polygons, centres, mercator } = this.triangulation;
+		const qx = normalizeLon(lon) / 360 + 0.5;
+		const cx = mercator[2 * cell] - Math.round(mercator[2 * cell] - qx);
+		const cy = mercator[2 * cell + 1];
+		const cellLat = radiansToDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * cy))));
+		const cellLon = (cx - 0.5) * 360;
+		const vertices: Array<[number, number]> = [];
+		this.forEachPolygonRange(cellLat, cellLon, cellLat, cellLon, (first, end) => {
+			for (let p = first; p < end; p++) {
+				const ring = POLYGON_CORNERS * p;
+				if (polygons[ring + 4] === NO_CELL) continue;
+				for (let k = 0; k < POLYGON_CORNERS; k++) {
+					if (polygons[ring + k] !== cell) continue;
+					vertices.push([centres[2 * p] - Math.round(centres[2 * p] - qx), centres[2 * p + 1]]);
+					break;
+				}
+			}
+		});
+		if (vertices.length === 1) {
+			const dx = vertices[0][0] - cx;
+			const dy = vertices[0][1] - cy;
+			const sin = Math.sqrt(3) / 2;
+			vertices.push([cx - dx / 2 - dy * sin, cy + dx * sin - dy / 2]);
+		}
+		if (vertices.length === 2) {
+			const [[ax, ay], [bx, by]] = vertices;
+			vertices.push([3 * cx - ax - bx, 3 * cy - ay - by]);
+		}
+		if (vertices.length !== 3) return null;
+		// continuous with the coordinate's own longitude, whichever world it is in
+		const world = lon - (qx - 0.5) * 360;
+		const ring = vertices.map(([x, y]): [number, number] => [
+			(x - 0.5) * 360 + world,
+			radiansToDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * y))))
+		]);
+		return [...ring, ring[0]];
 	}
 
 	getCoveringRanges(
