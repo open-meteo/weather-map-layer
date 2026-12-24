@@ -3,9 +3,9 @@
  * padded with NaN around the real data region, so the drawn boundary follows the
  * data instead of the grid box:
  *
- * - Reprojected regular-grid seamless sub-domains (e.g. DWD ICON-D2, MF AROME
- *   France store data in a regular lat/lon grid padded with NaN around the real,
- *   projected shape). Their outline is traced as four smooth polynomial arches —
+ * - Reprojected regular-grid seamless sub-domains (e.g. MF AROME France stores
+ *   data in a regular lat/lon grid padded with NaN around the real, projected
+ *   shape). Their outline is traced as four smooth polynomial arches —
  *   north/south and east/west, since a reprojected grid curves on every side
  *   (see `traceFootprint`).
  * - Projected grids listed in `PROJECTED_FOOTPRINT_DOMAINS` (e.g. RRFS North

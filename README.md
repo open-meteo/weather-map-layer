@@ -345,7 +345,7 @@ The modifier suffix on `current_time_` controls the rounding granularity when sn
 
 ## Native ICON Grids
 
-The `*_native` ICON domains draw the model's own triangular cells instead of regridded data. The cell centres of each grid are a separate file (1–2.5 MB), downloaded the first time such a domain is shown and kept in the browser's Cache Storage (cache `grid-geometry`), so later page loads read it from there. The cell index and the mesh are built from it once per page, in a worker, which takes a few seconds for the global grid. Tiles, the GPU layer and point values then all interpolate on the same mesh, at full resolution: the hexagons the cell centres form, each filled as a fan around its centre. `linear` interpolates between a hexagon's centre and two neighbouring cells; `cubic` and `monotone` follow a cubic surface over the same fan that takes its slopes from the neighbouring cells and stays within the values around it. `onGridLoadProgress` reports both phases, e.g. for a progress display:
+The DWD ICON domains (the `*_native` values) draw the model's own triangular cells instead of regridded data. The cell centres of each grid are a separate file (1–2.5 MB), downloaded the first time such a domain is shown and kept in the browser's Cache Storage (cache `grid-geometry`), so later page loads read it from there. The cell index and the mesh are built from it once per page, in a worker, which takes a few seconds for the global grid. Tiles, the GPU layer and point values then all interpolate on the same mesh, at full resolution: the hexagons the cell centres form, each filled as a fan around its centre. `linear` interpolates between a hexagon's centre and two neighbouring cells; `cubic` and `monotone` follow a cubic surface over the same fan that takes its slopes from the neighbouring cells and stays within the values around it. `onGridLoadProgress` reports both phases, e.g. for a progress display:
 
 ```ts
 const unsubscribe = OMWeatherMapLayer.onGridLoadProgress(({ url, phase, loaded, total }) => {
@@ -365,7 +365,6 @@ The protocol handler resolves the seamless domain on the client side: the `lates
 
 | Domain value           | Constituent models (finest → base)                                                                         |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `dwd_icon_seamless`    | dwd_icon_d2 (zoom 3+) → dwd_icon_eu (zoom 2+) → dwd_icon                                                   |
 | `ncep_gfs_seamless`    | ncep_rrfs_conus (zoom 3+) → ncep_rrfs_north_america (zoom 2+) → ncep_gfs025                                |
 | `meteofrance_seamless` | meteofrance_arome_france0025 (zoom 3+) → meteofrance_arpege_europe (zoom 2+) → meteofrance_arpege_world025 |
 | `cmc_gem_seamless`     | cmc_gem_hrdps_west (zoom 4+) → cmc_gem_hrdps (zoom 3+) → cmc_gem_rdps_10km (zoom 2+) → cmc_gem_gdps_15km   |

@@ -9,7 +9,7 @@ const gridOf = (value: string) =>
 
 describe('getBoundaryPolygon', () => {
 	it('returns the data-hugging rectangle for a regular grid', () => {
-		const domain = domainOptions.find((d) => d.value === 'dwd_icon_d2') as Domain; // type: 'regular'
+		const domain = domainOptions.find((d) => d.value === 'meteofrance_arome_france0025') as Domain; // type: 'regular'
 		const grid = GridFactory.create(domain.grid, null);
 		const ring = grid.getBoundaryPolygon();
 		const [minLon, minLat, maxLon, maxLat] = grid.getBounds();
