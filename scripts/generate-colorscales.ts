@@ -315,9 +315,10 @@ const colorScaleDefinitions: Record<string, ColorScaleDefinition> = {
 			{ range: [-2, 4], colors: ['#ffff00', '#008000', '#72e8a5'] }
 		],
 		opacitySegments: [
-			{ range: [-10, -4], opacity: [1, 0.95], easing: 'linear' },
-			{ range: [-4, 0], opacity: [0.95, 0.6], easing: 'linear' },
-			{ range: [0, 4], opacity: [0.6, 0], easing: 'linear' }
+			{ range: [-10, -6], opacity: [1, 0.92], easing: 'linear' },
+			{ range: [-6, -2], opacity: [0.92, 0.3], easing: 'linear' },
+			{ range: [-2, 0], opacity: [0.3, 0], easing: 'linear' },
+			{ range: [0, 4], opacity: [0, 0], easing: 'linear' }
 		]
 	},
 	// Ocean surface currents: most open-ocean flow sits below 0.3 m/s, the
