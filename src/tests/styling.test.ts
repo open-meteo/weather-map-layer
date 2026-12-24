@@ -95,9 +95,12 @@ describe('getColorScale', () => {
 		expect(li.type).toBe('breakpoint');
 		expect(getColor(li, 5, false)[3]).toBe(0);
 		expect(getColor(li, 0, false)[3]).toBe(0);
-		expect(getColor(li, -2, false)[3]).toBeGreaterThan(0);
-		expect(getColor(li, -2, false)[3]).toBeLessThanOrEqual(0.35);
-		expect(getColor(li, -6, false)[3]).toBeGreaterThanOrEqual(0.9);
+		expect(getColor(li, -1, false)[3]).toBeCloseTo(0.1, 5);
+		expect(getColor(li, -2, false)[3]).toBeCloseTo(0.2, 5);
+		expect(getColor(li, -4, false)[3]).toBeCloseTo(0.4, 5);
+		expect(getColor(li, -6, false)[3]).toBeCloseTo(0.6, 5);
+		expect(getColor(li, -8, false)[3]).toBeCloseTo(0.92, 5);
+		expect(getColor(li, -10, false)[3]).toBe(1);
 		expect(getColor(li, -8, false)).not.toEqual(getColor(li, -2, false));
 	});
 });

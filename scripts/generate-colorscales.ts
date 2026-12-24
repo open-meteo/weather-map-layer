@@ -305,20 +305,20 @@ const colorScaleDefinitions: Record<string, ColorScaleDefinition> = {
 	},
 	// Lifted Index (dimensionless atmospheric stability): negative values mean
 	// instability and thunderstorm potential, ramping from green/yellow near 0
-	// to red/purple below -6. Stable positive values fade to transparent.
+	// to red/purple below -6. Stable values (>= 0) are fully transparent.
 	lifted_index: {
 		unit: '',
-		breakpoints: [-10, -8, -6, -4, -2, -1, 0, 1, 2, 4],
+		breakpoints: [-10, -8, -6, -4, -2, -1, 0],
 		colorSegments: [
 			{ range: [-10, -6], colors: ['#800080', '#ff0000'] },
 			{ range: [-6, -2], colors: ['#ff0000', '#ffa500', '#ffff00'] },
 			{ range: [-2, 4], colors: ['#ffff00', '#008000', '#72e8a5'] }
 		],
 		opacitySegments: [
-			{ range: [-10, -6], opacity: [1, 0.92], easing: 'linear' },
-			{ range: [-6, -2], opacity: [0.92, 0.3], easing: 'linear' },
-			{ range: [-2, 0], opacity: [0.3, 0], easing: 'linear' },
-			{ range: [0, 4], opacity: [0, 0], easing: 'linear' }
+			{ range: [-10, -8], opacity: [1, 0.92], easing: 'linear' },
+			{ range: [-8, -6], opacity: [0.92, 0.6], easing: 'linear' },
+			{ range: [-6, -2], opacity: [0.6, 0.2], easing: 'linear' },
+			{ range: [-2, 0], opacity: [0.2, 0], easing: 'linear' }
 		]
 	},
 	// Ocean surface currents: most open-ocean flow sits below 0.3 m/s, the
