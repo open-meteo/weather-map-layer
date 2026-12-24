@@ -104,6 +104,17 @@ export interface OmProtocolSettings {
 	maxStatesWithData?: number;
 
 	/**
+	 * Memory budget in bytes for the data of loaded states. When set, states
+	 * beyond `maxStatesWithData` stay loaded for as long as all data fits, the
+	 * least recently used going first, and none is dropped for being idle. For
+	 * a host that moves through the timesteps of a variable (a time slider over
+	 * the GPU layer), which then keeps as many as the memory allows: the
+	 * layer's `textureCacheMb` is a fitting size, a texture being as large as
+	 * the data it shows. @default undefined (count and idle time only)
+	 */
+	maxStateBytes?: number;
+
+	/**
 	 * Optional custom resolver for URL settings.
 	 * Receives parsed URL components and returns resolved settings.
 	 * Default implementation uses standard query param parsing.

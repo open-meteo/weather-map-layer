@@ -125,15 +125,19 @@ export const loadSeamlessLayer = async (
 
 	const instance = getProtocolInstance(settings);
 
-	// The cap must cover every sub-layer of this composite, or loading the
-	// finest layers would evict the coarser ones within a single request.
+	// `maxStatesWithData` counts states, but callers size it in variables. A
+	// composite needs one state per sub-layer for a single variable, so the
+	// cap is scaled by the layer count like the protocol's own: otherwise a
+	// composite would keep a fraction of the timesteps a plain domain keeps,
+	// down to its finest layers evicting the coarser ones of the same request.
 	const state = getOrCreateState(
 		instance.stateByKey,
 		concreteKey,
 		concreteDataOptions,
 		concreteBaseUrl,
-		Math.max(settings.maxStatesWithData ?? DEFAULT_MAX_STATES_WITH_DATA, activeLayerCount),
-		exactCrop
+		(settings.maxStatesWithData ?? DEFAULT_MAX_STATES_WITH_DATA) * activeLayerCount,
+		exactCrop,
+		settings.maxStateBytes
 	);
 
 	try {

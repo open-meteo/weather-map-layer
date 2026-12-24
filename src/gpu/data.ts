@@ -46,7 +46,8 @@ export const loadOmUrl = async (
 		request.dataOptions,
 		request.baseUrl,
 		settings.maxStatesWithData,
-		exactCrop
+		exactCrop,
+		settings.maxStateBytes
 	);
 	const data = await ensureData(state, instance.omFileReader, settings.postReadCallback, signal);
 
