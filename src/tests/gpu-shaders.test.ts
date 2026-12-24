@@ -72,20 +72,12 @@ const shaderPrograms = (): ShaderProgram[] => {
 	const particleFields = [...LAYERS.map((layer) => [layer]), SEAMLESS];
 	for (const layers of particleFields) {
 		const spec = { layers, interpolation: 'linear' as const, vector: true };
-		// A seamless composite only runs the flow pass, without a temporal blend.
-		const variants: [temporal: boolean, mode: 'flow' | 'rain'][] =
-			layers.length === 1
-				? [
-						[false, 'flow'],
-						[true, 'flow'],
-						[false, 'rain']
-					]
-				: [[false, 'flow']];
-		for (const [temporal, mode] of variants) {
+		// A seamless composite runs without a temporal blend.
+		for (const temporal of layers.length === 1 ? [false, true] : [false]) {
 			programs.push({
-				label: `particles ${mode} ${shaderKey({ ...spec, temporal })}`,
+				label: `particles ${shaderKey({ ...spec, temporal })}`,
 				vertex: FULLSCREEN_VERTEX,
-				fragment: updateFragmentSource(spec, temporal, mode)
+				fragment: updateFragmentSource(spec, temporal)
 			});
 		}
 	}
