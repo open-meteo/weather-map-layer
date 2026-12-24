@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.5](https://github.com/open-meteo/weather-map-layer/compare/v0.3.4...v0.3.5) (2026-12-24)
+
+
+### Features
+
+* add a color scale for runoff ([#416](https://github.com/open-meteo/weather-map-layer/issues/416)) ([33e6d9f](https://github.com/open-meteo/weather-map-layer/commit/33e6d9fab207fd0bfc32a4f0674592311ecbd7c9))
+* hold the gpu layer between two timesteps ([#417](https://github.com/open-meteo/weather-map-layer/issues/417)) ([4afccde](https://github.com/open-meteo/weather-map-layer/commit/4afccde0dee585a7cdb965310cde243bac730faa))
+* update file reader to rust ([#418](https://github.com/open-meteo/weather-map-layer/issues/418)) ([1944561](https://github.com/open-meteo/weather-map-layer/commit/19445610f60b8a76312c622535635a68b6e43580))
+
+
+### Bug Fixes
+
+* **ci:** remediate the Plumber findings ([#419](https://github.com/open-meteo/weather-map-layer/issues/419)) ([00722f0](https://github.com/open-meteo/weather-map-layer/commit/00722f06adffe6774145841ee342c19e8293a49e))
+* keep a dry cell transparent on steps shorter than an hour ([#424](https://github.com/open-meteo/weather-map-layer/issues/424)) ([b4d8ddb](https://github.com/open-meteo/weather-map-layer/commit/b4d8ddba5515e71dfa483501759a80138f790169))
+* remove the rain mode of the particles ([#428](https://github.com/open-meteo/weather-map-layer/issues/428)) ([5bf2544](https://github.com/open-meteo/weather-map-layer/commit/5bf2544381e4f6ad629a11ae9a13128f4d404478))
+* replace hrrr with the rrfs domains in the gfs seamless ([#408](https://github.com/open-meteo/weather-map-layer/issues/408)) ([13595fb](https://github.com/open-meteo/weather-map-layer/commit/13595fb2b71341b6ad09f35fa6e50976db84bdde))
+* runoff per hour ([#420](https://github.com/open-meteo/weather-map-layer/issues/420)) ([137868c](https://github.com/open-meteo/weather-map-layer/commit/137868cc7c1e3e3673e4e96c44f3b361462c523f))
+
 ## [0.3.4](https://github.com/open-meteo/weather-map-layer/compare/v0.3.3...v0.3.4) (2026-12-17)
 
 
