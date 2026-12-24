@@ -72,6 +72,27 @@ describe('getBoundaryPolygon', () => {
 		}
 	});
 
+	it('boxes a native ICON grid that is not loaded with the extent it declares', () => {
+		const box = (value: string) =>
+			getDomainBoundary(domainOptions.find((d) => d.value === value) as Domain);
+		// no footprint and no centres file: the declared extent, the world without one
+		const [west, south, east, north] = [-25.8, 24.7, 64.3, 71.8];
+		expect(box('dwd_icon_eu_eps_native')).toEqual([
+			[west, south],
+			[east, south],
+			[east, north],
+			[west, north],
+			[west, south]
+		]);
+		expect(box('dwd_icon_global_native')).toEqual([
+			[-180, -90],
+			[180, -90],
+			[180, 90],
+			[-180, 90],
+			[-180, -90]
+		]);
+	});
+
 	it('returns the nominal world rectangle for a gaussian grid (always global)', () => {
 		const domain = domainOptions.find((d) => d.value === 'ecmwf_ifs') as Domain; // type: 'gaussian'
 		const grid = GridFactory.create(domain.grid, null);

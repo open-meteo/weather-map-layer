@@ -600,11 +600,12 @@ const main = async () => {
 		` * Returns the domain's outline as a closed \`[lon, lat]\` ring: the precomputed\n` +
 		` * data-shape footprint when one exists (NULL-padded grids whose real data region\n` +
 		` * is smaller than the grid box, native ICON grids), otherwise the grid's boundary polygon\n` +
-		` * (\`getBoundaryPolygon\`). Rings unwrap longitudes like \`getBoundaryPolygon\`:\n` +
+		` * (\`getBoundaryPolygon\`; see \`GridFactory.boundary\` for a native ICON grid that\n` +
+		` * is not loaded yet). Rings unwrap longitudes like \`getBoundaryPolygon\`:\n` +
 		` * one enclosing a pole ends 360° east of where it starts.\n` +
 		` */\n` +
 		`export const getDomainBoundary = (domain: Domain): Array<[number, number]> =>\n` +
-		`\tDOMAIN_FOOTPRINTS[domain.value] ?? GridFactory.create(domain.grid, null).getBoundaryPolygon();\n`;
+		`\tDOMAIN_FOOTPRINTS[domain.value] ?? GridFactory.boundary(domain.grid);\n`;
 
 	writeFileSync(new URL('../src/domain-footprints.ts', import.meta.url), body);
 	console.log(`\nWrote src/domain-footprints.ts (${Object.keys(footprints).length} domains)`);

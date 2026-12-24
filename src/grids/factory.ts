@@ -51,6 +51,27 @@ export class GridFactory {
 		return this.create(data, null).getBounds();
 	}
 
+	/**
+	 * A grid's outline as a closed [lon, lat] ring (see
+	 * GridInterface.getBoundaryPolygon), available without its geometry: a
+	 * file-backed grid that is not loaded yet answers with the box of the
+	 * extent it declares, where a caller would otherwise have to load the grid
+	 * to draw a border around it.
+	 */
+	static boundary(data: GridData): Array<[number, number]> {
+		if (data.type === 'latband' && !getGeometry(data.geometry)) {
+			const [west, south, east, north] = this.bounds(data);
+			return [
+				[west, south],
+				[east, south],
+				[east, north],
+				[west, north],
+				[west, south]
+			];
+		}
+		return this.create(data, null).getBoundaryPolygon();
+	}
+
 	static create(data: GridData, ranges: DimensionRange[] | null = null): GridInterface {
 		// Grids are immutable after construction, but get rebuilt for every tile
 		// message; construction is expensive for projected grids (trig setup).

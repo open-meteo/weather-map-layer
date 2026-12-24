@@ -696,6 +696,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				await this.renderer.warmValueTexture(directions, g.nx, g.ny);
 				if (sequence !== this.loadSequence) return null;
 			}
+			if (latband) {
+				await this.warmLatbandParticleField(latband, values, directions);
+				if (sequence !== this.loadSequence) return null;
+			}
 			if (from) {
 				await this.renderer.warmValueTexture(from.values, g.nx, g.ny);
 				if (sequence !== this.loadSequence) return null;
@@ -1645,6 +1649,24 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		};
 	}
 
+	/**
+	 * Builds what the flow particles read of a native ICON grid's arrays (see
+	 * latbandParticleField) ahead of the commit, like the value textures are
+	 * warmed: the first frame of a timestep then finds lattice, fields and
+	 * textures, where it would have to make them all within the frame.
+	 */
+	private async warmLatbandParticleField(
+		grid: LatBandGrid,
+		values: Float32Array,
+		directions: Float32Array | undefined
+	): Promise<void> {
+		if (!this.particles || !directions || !this.renderer) return;
+		const lattice = await latbandLattice(grid);
+		const g = lattice.gridUniforms;
+		await this.renderer?.warmValueTexture(lattice.field(values), g.nx, g.ny);
+		await this.renderer?.warmValueTexture(lattice.field(directions), g.nx, g.ny);
+	}
+
 	private renderSeamless(
 		gl: WebGL2RenderingContext,
 		projection: GpuDrawOptions['projection'],
@@ -1853,40 +1875,48 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		const lut = renderer.getLut(frame.colorScale, frame.colorBlend);
 		this.layerwise ??= new CompositeTarget(gl);
 		this.layerwise.begin(projection.elevation ? this.surface?.depthTexture : undefined);
-		for (let i = drawLayers.length - 1; i >= 0; i--) {
-			const layer = drawLayers[i];
-			const data = drawnData[i];
-			const g = data.gridUniforms;
-			const contours =
-				this.cellPxOf(g) >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX
-					? this.contourStyleDraw(frame.intervals, opacity)
-					: this.contourDrawOf(frame.intervals, opacity, g);
-			if (!this.drawRaster && !contours) continue;
-			if (i < drawLayers.length - 1) this.layerwise.replaceBy(layer.reveal ?? 1);
-			renderer.draw({
-				projection,
-				layers: [
-					{
-						gridUniforms: g,
-						valuesTexture: layer.valuesTexture,
-						mesh: data.latband && this.latbandMeshDraw(data.latband, frame.interpolation)
-					}
-				],
-				interpolation: frame.interpolation,
-				prevTexture: mix < 1 ? layer.prevTexture : undefined,
-				mix,
-				lut,
-				halfQuantum: computeHalfQuantum(data.scaleFactor),
-				opacity: this.drawRaster ? opacity : 0,
-				clipBounds: frame.clipBounds,
-				clipMask,
-				worldOffsets: data.latband
-					? this.meshWorldOffsets(projection)
-					: this.worldOffsets(projection),
-				contours
-			});
+		// The map's framebuffer and blend state come back whatever a draw throws
+		try {
+			for (let i = drawLayers.length - 1; i >= 0; i--) {
+				const layer = drawLayers[i];
+				const data = drawnData[i];
+				const g = data.gridUniforms;
+				const contours =
+					this.cellPxOf(g) >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX
+						? this.contourStyleDraw(frame.intervals, opacity)
+						: this.contourDrawOf(frame.intervals, opacity, g);
+				// Lines only, and none for this layer: the coarsest then draws
+				// nothing, but a finer one still takes its pixels over, empty, or
+				// the lines of the layer below would show within its data.
+				const coarsest = i === drawLayers.length - 1;
+				if (!this.drawRaster && !contours && coarsest) continue;
+				if (!coarsest) this.layerwise.replaceBy(layer.reveal ?? 1);
+				renderer.draw({
+					projection,
+					layers: [
+						{
+							gridUniforms: g,
+							valuesTexture: layer.valuesTexture,
+							mesh: data.latband && this.latbandMeshDraw(data.latband, frame.interpolation)
+						}
+					],
+					interpolation: frame.interpolation,
+					prevTexture: mix < 1 ? layer.prevTexture : undefined,
+					mix,
+					lut,
+					halfQuantum: computeHalfQuantum(data.scaleFactor),
+					opacity: this.drawRaster ? opacity : 0,
+					clipBounds: frame.clipBounds,
+					clipMask,
+					worldOffsets: data.latband
+						? this.meshWorldOffsets(projection)
+						: this.worldOffsets(projection),
+					contours
+				});
+			}
+		} finally {
+			this.layerwise.end();
 		}
-		this.layerwise.end();
 	}
 
 	/**
@@ -2299,6 +2329,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				const directions = data.data.directions;
 				if (directions && this.particlesReadDirections(g)) {
 					await this.renderer.warmValueTexture(directions, g.nx, g.ny);
+				}
+				if (data.latband) {
+					await this.warmLatbandParticleField(data.latband, data.values, directions);
 				}
 				if (fromData) {
 					await this.renderer.warmValueTexture(fromData.values, g.nx, g.ny, fromData.stateKey);

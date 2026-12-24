@@ -513,8 +513,9 @@ const DOMAIN_FOOTPRINTS: Record<string, Array<[number, number]>> = {
  * Returns the domain's outline as a closed `[lon, lat]` ring: the precomputed
  * data-shape footprint when one exists (NULL-padded grids whose real data region
  * is smaller than the grid box, native ICON grids), otherwise the grid's boundary polygon
- * (`getBoundaryPolygon`). Rings unwrap longitudes like `getBoundaryPolygon`:
+ * (`getBoundaryPolygon`; see `GridFactory.boundary` for a native ICON grid that
+ * is not loaded yet). Rings unwrap longitudes like `getBoundaryPolygon`:
  * one enclosing a pole ends 360° east of where it starts.
  */
 export const getDomainBoundary = (domain: Domain): Array<[number, number]> =>
-	DOMAIN_FOOTPRINTS[domain.value] ?? GridFactory.create(domain.grid, null).getBoundaryPolygon();
+	DOMAIN_FOOTPRINTS[domain.value] ?? GridFactory.boundary(domain.grid);

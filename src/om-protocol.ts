@@ -219,9 +219,15 @@ const requestTile = async (
 	}
 
 	// A grid whose geometry lives outside the bundle is fetched once here and
-	// handed to the workers before their first tile of it.
-	await Promise.all(layers.map((layer) => GridFactory.preload(layer.domain.grid)));
-	for (const layer of layers) {
+	// handed to the workers before their first tile of it. A layer whose
+	// geometry cannot be had is left out, like one whose data could not be
+	// read: the tile draws from the others, and fails with none left.
+	const preloads = await Promise.allSettled(
+		layers.map((layer) => GridFactory.preload(layer.domain.grid))
+	);
+	const drawable = layers.filter((_, i) => preloads[i].status === 'fulfilled');
+	if (drawable.length === 0) throw (preloads[0] as PromiseRejectedResult).reason;
+	for (const layer of drawable) {
 		const method = request.renderOptions.interpolation;
 		for (const { key, geometry } of GridFactory.sharedGeometry(layer.domain.grid, method)) {
 			workerPool.share(key, geometry);
@@ -231,7 +237,7 @@ const requestTile = async (
 	return workerPool.requestTile({
 		type: tileType,
 		key,
-		layers,
+		layers: drawable,
 		tileIndex: request.tileIndex,
 		renderOptions: request.renderOptions,
 		clippingOptions: request.clippingOptions,

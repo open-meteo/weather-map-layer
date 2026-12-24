@@ -353,10 +353,12 @@ export class WeatherGpuRenderer {
 	private static readonly CLIP_MASK_CACHE_MAX = 2;
 
 	// Native ICON meshes keyed by the grid's triangulation (one per grid):
-	// uploaded once, every view draws its part. A global grid's mesh is over
-	// 100 MB, hence only two.
+	// uploaded once, every view draws its part. A composite draws the meshes
+	// of all its layers in every frame (three for ICON), which therefore have
+	// to stay; one more keeps the grid of a domain just left. No more than
+	// that: a global grid's mesh alone is about 80 MB.
 	private latbandMeshes = new Map<LatBandTriangulation, GpuLatBandMesh>();
-	private static readonly LATBAND_MESH_CACHE_MAX = 2;
+	private static readonly LATBAND_MESH_CACHE_MAX = 4;
 	/** Bound for the attribute-less mesh draws (the vertices are pulled). */
 	private emptyVao: WebGLVertexArrayObject | null = null;
 
