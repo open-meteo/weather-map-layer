@@ -28,10 +28,18 @@ const createTileWorker = (): Worker => {
 	return new Worker(URL.createObjectURL(shim));
 };
 
+// Workers a grid's geometry is copied to where it cannot be shared (a page
+// that is not cross-origin isolated has no SharedArrayBuffer). Every copy is
+// the whole index and mesh, 125 MB for the global ICON grid, so only these
+// few workers get one and render the grid's tiles.
+const COPIED_GEOMETRY_WORKERS = 2;
+
 export class WorkerPool {
 	private workers: Worker[] = [];
 	private nextWorker = 0;
 	private readonly sharedKeys = new Set<string>();
+	/** Geometries that went out as copies (see COPIED_GEOMETRY_WORKERS). */
+	private readonly copiedKeys = new Set<string>();
 	private nextTriangulation = 0;
 	private pendingTriangulations = new Map<
 		string,
@@ -67,10 +75,11 @@ export class WorkerPool {
 	}
 
 	/**
-	 * Hands a grid's geometry to every worker once, and once more when its
-	 * cells' neighbours have been built since (see GridFactory.sharedGeometry).
-	 * Messages are delivered in order, so geometry shared before a tile request
-	 * is available when the tile renders.
+	 * Hands a grid's geometry to the workers once, and once more when its
+	 * cells' neighbours have been built since (see GridFactory.sharedGeometry):
+	 * to every worker where it is shared memory, to a few where it has to be
+	 * copied. Messages are delivered in order, so geometry shared before a tile
+	 * request is available when the tile renders.
 	 */
 	public share(key: string, geometry: GridGeometry): void {
 		// Only shared memory goes out again: a copy would repeat the whole geometry
@@ -80,7 +89,10 @@ export class WorkerPool {
 		if (this.sharedKeys.has(shared)) return;
 		this.sharedKeys.add(shared).add(key);
 		const message: WorkerGeometryRequest = { type: 'geometry', key, geometry };
-		for (const worker of this.workers) worker.postMessage(message);
+		const copied = geometry.buffer instanceof ArrayBuffer;
+		if (copied) this.copiedKeys.add(key);
+		const workers = copied ? this.workers.slice(0, COPIED_GEOMETRY_WORKERS) : this.workers;
+		for (const worker of workers) worker.postMessage(message);
 	}
 
 	/**
@@ -163,10 +175,11 @@ export class WorkerPool {
 		}
 	}
 
-	public getNextWorker(): Worker | undefined {
+	/** The next worker in turn, of the first `among` where only those can do the work. */
+	public getNextWorker(among = this.workers.length): Worker | undefined {
 		if (this.workers.length === 0) return undefined;
 
-		const worker = this.workers[this.nextWorker];
+		const worker = this.workers[this.nextWorker % Math.min(among, this.workers.length)];
 		this.nextWorker = (this.nextWorker + 1) % this.workers.length;
 		return worker;
 	}
@@ -180,7 +193,11 @@ export class WorkerPool {
 		let pending = this.pendingRequests.get(key);
 
 		if (!pending) {
-			const worker = this.getNextWorker();
+			// A grid whose geometry was copied renders where the copies are
+			const copied = request.layers.some(
+				({ domain }) => domain.grid.type === 'latband' && this.copiedKeys.has(domain.grid.geometry)
+			);
+			const worker = this.getNextWorker(copied ? COPIED_GEOMETRY_WORKERS : undefined);
 			if (!worker) {
 				return Promise.reject(new Error('No workers available (likely running in SSR)'));
 			}

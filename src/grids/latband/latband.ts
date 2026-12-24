@@ -26,19 +26,22 @@ import { Bounds, DimensionRange, InterpolationMethod, LatBandGridData } from '..
 // downloaded centres with the same bands (centres.ts), so map and API
 // attribute a coordinate to the same cell.
 //
-// Cells are rendered from their centres alone, no mesh connectivity needed:
+// Cells are rendered from their centres alone; the file holds no mesh:
 //   - 'nearest' attributes a coordinate to the nearest centre. For a Delaunay-
 //     like mesh the boundary between two cells is parallel to their shared
 //     edge, offset by half the difference of the two centre-to-edge distances
 //     (a few percent of a cell on ICON grids), so the triangles are reproduced
 //     up to that shift.
-//   - 'linear' (also used for cubic/monotone) interpolates on the Delaunay
-//     cells of the centres, i.e. the dual mesh: hexagons on an ICON grid, each
-//     filled as a fan of triangles around its centre, which carries the mean
-//     of its corners. It is exact at every cell centre and linear along the
-//     line between two neighbouring ones. The mesh is computed once per grid
-//     (triangulation.ts), so tiles and point values use the same one, at
-//     every zoom.
+//   - 'linear' interpolates on the Delaunay cells of the centres, i.e. the
+//     dual mesh: hexagons on an ICON grid, each filled as a fan of triangles
+//     around its centre, which carries the mean of its corners. It is exact
+//     at every cell centre and linear along the line between two neighbouring
+//     ones.
+//   - 'cubic' and 'monotone' draw a cubic patch over each triangle of the
+//     same fan, with the slope at a cell taken from the cells next to it and
+//     the result held within the values around the hexagon (see rasterise).
+// The mesh is computed from the centres once per grid (triangulation.ts), so
+// tiles and point values use the same one, at every zoom.
 // A coordinate more than 1.5 cell spacings from any centre belongs to no cell
 // (the API's acceptance radius for ICON), which bounds a limited-area grid
 // half a cell beyond its outermost centres.
@@ -226,11 +229,6 @@ export class LatBandGrid implements GridInterface {
 	}
 
 	/**
-	 * The triangulation of a cell index's centres (see triangulation.ts):
-	 * seconds for a global grid, so computed once per grid in a worker and
-	 * passed to every LatBandGrid of it.
-	 */
-	/**
 	 * The cells next to each cell (LatBandTriangulation.cellNeighbours), built
 	 * the first time a smooth method asks and kept on the triangulation, in
 	 * shared memory where the geometry is, so it can be handed to the tile
@@ -246,6 +244,11 @@ export class LatBandGrid implements GridInterface {
 		return triangulation.cellNeighbours;
 	}
 
+	/**
+	 * The triangulation of a cell index's centres (see triangulation.ts):
+	 * seconds for a global grid, so computed once per grid in a worker and
+	 * passed to every LatBandGrid of it.
+	 */
 	static triangulate(geometry: ArrayBufferLike, Buffer?: BufferConstructor): LatBandTriangulation {
 		const index = parseLatBand(geometry);
 		return triangulateLatBand(index, MAX_EDGE_SPACINGS * index.spacing, Buffer);
@@ -1037,6 +1040,15 @@ export class LatBandGrid implements GridInterface {
 					if (py > maxY) maxY = py;
 				}
 				if (valued < 2 || maxY < 0 || minY > height) continue;
+				// Beside the raster in every world copy (see the fill below): left
+				// out before the slopes, which are most of the work per polygon
+				if (
+					(maxX < 0 || minX > width) &&
+					(maxX + worldPx < 0 || minX + worldPx > width) &&
+					(maxX - worldPx < 0 || minX - worldPx > width)
+				) {
+					continue;
+				}
 				// the centre carries the mean of the cells with a value
 				const vc = sum / valued;
 

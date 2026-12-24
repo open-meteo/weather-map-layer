@@ -125,6 +125,9 @@ ${VERTEX_BODY}`;
 // them (LatBandGrid.rasterise does the same on the CPU).
 const latbandVertexBody = (smooth: boolean): string => `
 precision highp int;
+// Samplers default to lowp in the vertex stage too: positions and values
+// read through them would lose their precision and the missing-value marker.
+precision highp sampler2D;
 precision highp usampler2D;
 // The cells of every polygon's ring, six per polygon and four to a texel,
 // 0xffffffff past a ring's last.

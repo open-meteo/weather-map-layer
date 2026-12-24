@@ -353,7 +353,7 @@ const unsubscribe = OMWeatherMapLayer.onGridLoadProgress(({ url, phase, loaded, 
 });
 ```
 
-On a cross-origin isolated page every worker shares one copy of the grid and its mesh; elsewhere each worker receives its own.
+On a cross-origin isolated page every worker shares one copy of the grid and its mesh. Elsewhere it has to be copied, so two workers receive a copy each and render the tiles of that grid.
 
 ## Seamless Composite Domains
 

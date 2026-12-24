@@ -701,6 +701,11 @@ export class WeatherGpuRenderer {
 			return cached;
 		}
 		const gl = this.gl;
+		// The mesh and its values are indexed in rows of this fixed width, in the
+		// shader too: a context that cannot hold such a texture cannot draw it.
+		if (maxTextureSizeOf(gl) < MESH_TEX_WIDTH) {
+			throw new Error(`gpu: a native grid needs MAX_TEXTURE_SIZE ${MESH_TEX_WIDTH}`);
+		}
 		const { mercator, polygons, centres } = triangulation;
 		const gpuMesh: GpuLatBandMesh = {
 			points: this.meshTexture(mercator, 2, gl.RG32F, gl.RG, gl.FLOAT),
@@ -827,6 +832,15 @@ export class WeatherGpuRenderer {
 			: this.getGeometry(info, elevation?.meshN ?? WeatherGpuRenderer.MESH_N);
 		// Before the units are assigned: a first upload rebinds the active one.
 		const gpuMesh = mesh ? this.getLatBandMesh(mesh.triangulation) : undefined;
+		if (mesh?.neighbours && gpuMesh) {
+			gpuMesh.neighbours ??= this.meshTexture(
+				mesh.neighbours,
+				4,
+				gl.RGBA32UI,
+				gl.RGBA_INTEGER,
+				gl.UNSIGNED_INT
+			);
+		}
 
 		gl.useProgram(info.program);
 		this.emptyVao ??= gl.createVertexArray();
@@ -847,16 +861,6 @@ export class WeatherGpuRenderer {
 			if (!mesh) uploadGridLayerUniforms(gl, u, i, layers[i]);
 		}
 		if (mesh && gpuMesh) {
-			if (mesh.neighbours) {
-				// Before the units are assigned, like the mesh itself
-				gpuMesh.neighbours ??= this.meshTexture(
-					mesh.neighbours,
-					4,
-					gl.RGBA32UI,
-					gl.RGBA_INTEGER,
-					gl.UNSIGNED_INT
-				);
-			}
 			bindTexture('u_meshPolygons', gpuMesh.polygons);
 			bindTexture('u_meshCentres', gpuMesh.centres);
 			bindTexture('u_meshPoints', gpuMesh.points);
