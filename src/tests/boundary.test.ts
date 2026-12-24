@@ -1,3 +1,4 @@
+import { getDomainBoundary } from '../domain-footprints';
 import { domainOptions } from '../domains';
 import { GridFactory } from '../grids/index';
 import { describe, expect, it } from 'vitest';
@@ -52,6 +53,23 @@ describe('getBoundaryPolygon', () => {
 			[minLon, maxLat],
 			[minLon, south]
 		]);
+	});
+
+	it('outlines a native ICON layer of a composite without its centres file', () => {
+		for (const value of ['dwd_icon_d2_native', 'dwd_icon_eu_native']) {
+			const domain = domainOptions.find((d) => d.value === value) as Domain;
+			const ring = getDomainBoundary(domain);
+			expect(ring.length).toBeGreaterThan(8);
+			expect(ring[0]).toEqual(ring[ring.length - 1]);
+			// within the extent the grid declares for the same purpose
+			const [west, south, east, north] = GridFactory.bounds(domain.grid);
+			for (const [lon, lat] of ring) {
+				expect(lon).toBeGreaterThanOrEqual(west);
+				expect(lon).toBeLessThanOrEqual(east);
+				expect(lat).toBeGreaterThanOrEqual(south);
+				expect(lat).toBeLessThanOrEqual(north);
+			}
+		}
 	});
 
 	it('returns the nominal world rectangle for a gaussian grid (always global)', () => {

@@ -17,7 +17,8 @@ import type { GpuVisibilityMap } from './terrain-elevation';
 /** Largest edge of the visibility map. */
 const VISIBILITY_MAX_SIZE = 1024;
 
-const COMPOSITE_FRAGMENT = `#version 300 es
+/** Copies an offscreen colour target onto the bound framebuffer. */
+export const COMPOSITE_FRAGMENT = `#version 300 es
 precision mediump float;
 in vec2 v_uv;
 uniform sampler2D u_surface;

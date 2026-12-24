@@ -5,7 +5,7 @@ import { LatBandGrid } from './latband/latband';
 import { ProjectionGrid } from './projected';
 import { RegularGrid } from './regular';
 
-import { DimensionRange, GridData, InterpolationMethod, SharedGeometry } from '../types';
+import { Bounds, DimensionRange, GridData, InterpolationMethod, SharedGeometry } from '../types';
 
 const GRID_CACHE_MAX = 32;
 const gridCache = new Map<string, GridInterface>();
@@ -39,6 +39,16 @@ export class GridFactory {
 			void (this.create(data, null) as LatBandGrid).cellNeighbours;
 		}
 		return [{ key: data.geometry, geometry }];
+	}
+
+	/**
+	 * A grid's extent, available without its geometry: a file-backed grid
+	 * answers with the extent it declares (LatBandGridData.bounds), every other
+	 * grid with its own bounds.
+	 */
+	static bounds(data: GridData): Bounds {
+		if (data.type === 'latband') return data.bounds ?? [-180, -90, 180, 90];
+		return this.create(data, null).getBounds();
 	}
 
 	static create(data: GridData, ranges: DimensionRange[] | null = null): GridInterface {

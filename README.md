@@ -365,6 +365,7 @@ The protocol handler resolves the seamless domain on the client side: the `lates
 
 | Domain value           | Constituent models (finest → base)                                                                         |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `dwd_icon_seamless`    | dwd_icon_d2_native (zoom 3+) → dwd_icon_eu_native (zoom 2+) → dwd_icon_global_native                       |
 | `ncep_gfs_seamless`    | ncep_rrfs_conus (zoom 3+) → ncep_rrfs_north_america (zoom 2+) → ncep_gfs025                                |
 | `meteofrance_seamless` | meteofrance_arome_france0025 (zoom 3+) → meteofrance_arpege_europe (zoom 2+) → meteofrance_arpege_world025 |
 | `cmc_gem_seamless`     | cmc_gem_hrdps_west (zoom 4+) → cmc_gem_hrdps (zoom 3+) → cmc_gem_rdps_10km (zoom 2+) → cmc_gem_gdps_15km   |

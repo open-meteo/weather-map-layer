@@ -159,6 +159,7 @@ const DWD_ICON_EU_NATIVE_GRID: GridData = {
 	nx: 768608,
 	ny: 1,
 	geometry: `${NATIVE_GRIDS}/icon-grid-0062.bin`,
+	bounds: [-25.7, 24.7, 64.2, 71.7],
 	zoom: 3.2
 };
 
@@ -168,6 +169,7 @@ const DWD_ICON_EU_EPS_NATIVE_GRID: GridData = {
 	nx: 342428,
 	ny: 1,
 	geometry: `${NATIVE_GRIDS}/icon-grid-0063.bin`,
+	bounds: [-25.8, 24.7, 64.3, 71.8],
 	zoom: 3.2
 };
 
@@ -177,6 +179,7 @@ const DWD_ICON_D2_NATIVE_GRID: GridData = {
 	nx: 542040,
 	ny: 1,
 	geometry: `${NATIVE_GRIDS}/icon-grid-0047.bin`,
+	bounds: [-4.3, 43.0, 20.7, 58.2],
 	zoom: 5.2
 };
 
@@ -190,6 +193,29 @@ const DWD_ICON_D2_NATIVE_GRID: GridData = {
 // denser cadence never adds steps or runs the base does not have.
 
 const seamlessDomains: SeamlessDomain[] = [
+	/**
+	 * DWD ICON Seamless
+	 *
+	 * Automatically selects the best DWD model for the current zoom level, each
+	 * on its native grid:
+	 *   zoom 0+  → dwd_icon_global_native (global, 13 km)
+	 *   zoom 2+  → dwd_icon_eu_native     (Europe, 6.6 km)
+	 *   zoom 3+  → dwd_icon_d2_native     (Germany, 2 km)
+	 */
+	{
+		type: 'seamless',
+		value: 'dwd_icon_seamless',
+		label: 'DWD ICON Seamless',
+		grid: DWD_ICON_GLOBAL_NATIVE_GRID,
+		time_interval: 'hourly',
+		model_interval: '6_hourly',
+		layers: [
+			{ domainValue: 'dwd_icon_d2_native', minZoom: 3, maxForecastHours: 48 },
+			{ domainValue: 'dwd_icon_eu_native', minZoom: 2, maxForecastHours: 120 },
+			{ domainValue: 'dwd_icon_global_native', minZoom: 0 }
+		]
+	},
+
 	/**
 	 * NCEP GFS + RRFS Seamless
 	 *
