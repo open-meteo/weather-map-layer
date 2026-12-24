@@ -156,24 +156,11 @@ describe('gpu wind particles', () => {
 		expect(source).toContain('vec2 gaussSampleLinearVector(');
 	});
 
-	it('assembles the rain-mode update shader (single scalar field)', () => {
-		const source = updateFragmentSource(
-			{ layers: [{ gridKind: 'regular' }], interpolation: 'linear' },
-			false,
-			'rain'
-		);
-		expect(source).toContain('uniform float u_rainRef');
-		expect(source).toContain('blendedValue(lat, lon, u_values0)');
-		expect(source).not.toContain('u_directions0');
-		expect(source).not.toContain('blendedVector');
-	});
-
 	it('declares every sampler once', () => {
-		for (const mode of ['flow', 'rain'] as const) {
+		for (const temporal of [false, true]) {
 			const source = updateFragmentSource(
 				{ layers: [{ gridKind: 'regular' }], interpolation: 'linear' },
-				mode === 'flow',
-				mode
+				temporal
 			);
 			const samplers = source.match(/uniform sampler2D \w+;/g) ?? [];
 			expect(new Set(samplers).size).toBe(samplers.length);

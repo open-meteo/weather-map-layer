@@ -57,7 +57,7 @@ export interface GpuParticleConfig {
 	count: number;
 	/** Point diameter / dash width in CSS pixels. */
 	sizePx: number;
-	/** Particle RGB 0..1 (black or white for wind, a bluish tint for rain). */
+	/** Particle RGB 0..1. */
 	color: [number, number, number];
 	/** Trail opacity 0..1 multiplied into the composite. @default 0.8 */
 	opacity?: number;
@@ -78,19 +78,11 @@ export interface GpuParticleConfig {
 	minZoom?: number;
 	/**
 	 * Particle rendering: round points, or short dashes oriented along the
-	 * motion (wave crests, rain streaks). @default 'point'
+	 * motion (wave crests). @default 'point'
 	 */
 	shape?: 'point' | 'dash';
 	/** Dash length in CSS pixels (shape 'dash'). @default 8 */
 	dashLengthPx?: number;
-	/**
-	 * 'flow' advects along the sampled vector field; 'rain' falls straight
-	 * down the screen at `speedPxPerSec` px/s, with the particle alpha driven
-	 * by the sampled scalar field (precipitation intensity). @default 'flow'
-	 */
-	mode?: 'flow' | 'rain';
-	/** Rain mode: field value (mm) at which streaks reach full alpha. @default 1.5 */
-	rainRefValue?: number;
 	/**
 	 * Field magnitude below which the population thins out: near-static
 	 * particles age `calmThinning` times faster, dropping their steady-state
@@ -102,7 +94,7 @@ export interface GpuParticleConfig {
 	/** Density reduction factor in calm areas (see calmThreshold). @default 3 */
 	calmThinning?: number;
 	/**
-	 * Flow mode: advect through a box-downsampled copy of the vector field,
+	 * Advect through a box-downsampled copy of the vector field,
 	 * its components averaged over factor×factor grid cells (an integer;
 	 * 1 = the native grid). Regular and projected grids only: reduced
 	 * gaussian rows differ in length and stay native, as does a crop too
@@ -114,10 +106,10 @@ export interface GpuParticleConfig {
 /** One wind-field layer of the update pass (seamless composites pass several). */
 export interface ParticleFieldLayer {
 	gridUniforms: GpuGridUniforms;
-	/** Magnitude of the field (R32F): the speed, or the scalar rain mode follows. */
+	/** Magnitude of the field (R32F): the speed. */
 	valuesTexture: WebGLTexture;
-	/** Direction the flow comes from, in degrees (R32F); rain mode has none. */
-	directionsTexture?: WebGLTexture;
+	/** Direction the flow comes from, in degrees (R32F). */
+	directionsTexture: WebGLTexture;
 	/** Reveal factor 0..1 of the raster pass (sub-layer zoom morph), so the
 	 *  particles advect through the same composite the raster shows. */
 	reveal?: number;
@@ -353,16 +345,11 @@ const sameProjection = (a: ProjectionSnapshot, b: ProjectionSnapshot): boolean =
  * The update pass: one fragment per particle, sampling the wind components
  * through the generated grid samplers and writing the next state.
  */
-export const updateFragmentSource = (
-	spec: SamplingShaderSpec,
-	temporal: boolean,
-	mode: 'flow' | 'rain' = 'flow'
-): string => {
+export const updateFragmentSource = (spec: SamplingShaderSpec, temporal: boolean): string => {
 	const layers = spec.layers;
-	// The sampling source declares each layer's u_values sampler itself: the
-	// magnitude here, or the scalar field of rain mode. Flow adds the directions.
-	const decls =
-		mode === 'rain' ? '' : layers.map((_, i) => `uniform sampler2D u_directions${i};`).join('\n');
+	// The sampling source declares each layer's u_values sampler itself (the
+	// magnitude); the directions are declared here.
+	const decls = layers.map((_, i) => `uniform sampler2D u_directions${i};`).join('\n');
 	const fieldArgs = layers.map((_, i) => `, u_values${i}, u_directions${i}`).join('');
 
 	const temporalChunk = temporal
@@ -375,18 +362,9 @@ export const updateFragmentSource = (
 	}`
 		: '';
 
-	// Flow: advect along the sampled vector field, remembering the motion
-	// bearing (state.w) for the dash rendering. Rain: fall straight down the
-	// screen; state.w carries the local field intensity as the streak alpha.
-	const motion =
-		mode === 'rain'
-			? `
-	// Streak alpha follows the field at the particle (precipitation intensity).
-	float fieldValue = blendedValue(lat, lon, u_values0);
-	float w = isMissing(fieldValue) ? 0.0 : clamp(fieldValue / u_rainRef, 0.0, 1.0);
-	bool missing = false;
-	pos.y += u_speedMerc;`
-			: `
+	// Advect along the sampled vector field, remembering the motion bearing
+	// (state.w) for the dash rendering.
+	const motion = `
 	vec2 flow = blendedVector(lat, lon${fieldArgs});${temporalChunk}
 	float u = flow.x;
 	float v = flow.y;
@@ -415,10 +393,11 @@ export const updateFragmentSource = (
 precision highp float;
 precision highp int;
 precision highp sampler2D;
-${samplingSource({ ...spec, vector: mode !== 'rain' })}
+${samplingSource({ ...spec, vector: true })}
 ${decls}
 ${temporal ? 'uniform sampler2D u_valuesPrev0;\nuniform sampler2D u_directionsPrev0;\nuniform float u_mix;' : ''}
-${mode === 'rain' ? 'uniform float u_rainRef; // field value at full streak alpha' : '// (calm magnitude threshold, aging factor below it); x <= 0 disables\nuniform vec2 u_calm;'}
+// (calm magnitude threshold, aging factor below it); x <= 0 disables
+uniform vec2 u_calm;
 
 uniform sampler2D u_state;
 uniform float u_dt;        // seconds of this step
@@ -622,8 +601,7 @@ void main() {
 
 /**
  * Dash rendering: one small instanced quad per particle, stretched along the
- * motion bearing stored in state.w (wave crests) — or, in rain mode, held
- * vertical with state.w read as the streak alpha instead.
+ * motion bearing stored in state.w (wave crests).
  */
 const DASH_VERTEX_BODY = `
 uniform sampler2D u_state;
@@ -631,7 +609,6 @@ uniform int u_stateW;
 uniform vec2 u_viewport; // device px
 uniform float u_sizePx;  // dash width, device px
 uniform float u_dashLen; // dash length, device px
-uniform float u_mode;    // 0 = flow (state.w = bearing), 1 = rain (state.w = alpha)
 
 out vec2 v_uv;
 out float v_alpha;
@@ -641,8 +618,8 @@ void main() {
 	vec4 s = texelFetch(u_state, ivec2(gl_InstanceID % u_stateW, gl_InstanceID / u_stateW), 0);
 	v_merc = vec2(s.x, s.y);
 	float alive = s.z > 0.0 ? 1.0 : 0.0;
-	v_alpha = alive * (u_mode > 0.5 ? s.w : 1.0);
-	float bearing = u_mode > 0.5 ? 0.0 : s.w;
+	v_alpha = alive;
+	float bearing = s.w;
 
 	int vid = gl_VertexID;
 	vec2 corner = vec2(
@@ -1150,9 +1127,8 @@ ${body}`;
 			// higher-order raster methods buy nothing at particle step sizes.
 			interpolation: 'linear'
 		};
-		const mode = opts.config.mode ?? 'flow';
-		const temporal = mode === 'flow' && opts.prev !== undefined && opts.layers.length === 1;
-		const key = `${mode}|${shaderKey({ ...spec, temporal })}`;
+		const temporal = opts.prev !== undefined && opts.layers.length === 1;
+		const key = shaderKey({ ...spec, temporal });
 		const cached = this.updatePrograms.get(key);
 		if (cached) {
 			this.updatePrograms.delete(key);
@@ -1162,7 +1138,7 @@ ${body}`;
 		const info = buildProgram(
 			this.gl,
 			FULLSCREEN_VERTEX,
-			updateFragmentSource(spec, temporal, mode),
+			updateFragmentSource(spec, temporal),
 			'gpu: particle update'
 		);
 		this.updatePrograms.set(key, info);
@@ -1209,8 +1185,7 @@ ${body}`;
 		const state = this.state!;
 		const info = this.getUpdateProgram(opts);
 		const u = (name: string): WebGLUniformLocation | null => info.uniforms.get(name) ?? null;
-		const mode = opts.config.mode ?? 'flow';
-		const temporal = mode === 'flow' && opts.prev !== undefined && opts.layers.length === 1;
+		const temporal = opts.prev !== undefined && opts.layers.length === 1;
 
 		gl.useProgram(info.program);
 		gl.bindFramebuffer(gl.FRAMEBUFFER, state.fbos[1 - state.head]);
@@ -1228,8 +1203,7 @@ ${body}`;
 		for (let i = 0; i < opts.layers.length; i++) {
 			const layer = opts.layers[i];
 			bindTexture(`u_values${i}`, layer.valuesTexture);
-			// Rain mode samples one scalar field; it has no direction.
-			if (mode !== 'rain') bindTexture(`u_directions${i}`, layer.directionsTexture!);
+			bindTexture(`u_directions${i}`, layer.directionsTexture);
 			uploadGridLayerUniforms(gl, u, i, layer);
 		}
 		if (temporal && opts.prev) {
@@ -1237,11 +1211,7 @@ ${body}`;
 			bindTexture('u_directionsPrev0', opts.prev.directionsTexture);
 			gl.uniform1f(u('u_mix'), opts.mix);
 		}
-		if (mode === 'rain') {
-			gl.uniform1f(u('u_rainRef'), opts.config.rainRefValue ?? 1.5);
-		} else {
-			gl.uniform2f(u('u_calm'), opts.config.calmThreshold ?? 0, opts.config.calmThinning ?? 3);
-		}
+		gl.uniform2f(u('u_calm'), opts.config.calmThreshold ?? 0, opts.config.calmThinning ?? 3);
 
 		gl.uniform1f(u('u_dt'), opts.dtSeconds);
 		this.frame = (this.frame + 1) >>> 0;
@@ -1369,7 +1339,7 @@ ${body}`;
 		}
 
 		// 2. The particles on top, premultiplied over the faded history —
-		// round points, or motion-oriented dashes (waves, rain streaks).
+		// round points, or motion-oriented dashes (waves).
 		const dash = opts.config.shape === 'dash';
 		const program = dash
 			? this.getDashProgram(opts.projection.shaderData, elevated)
@@ -1395,7 +1365,6 @@ ${body}`;
 		if (dash) {
 			gl.uniform2f(u('u_viewport'), this.trailW, this.trailH);
 			gl.uniform1f(u('u_dashLen'), opts.dashLenDevicePx);
-			gl.uniform1f(u('u_mode'), (opts.config.mode ?? 'flow') === 'rain' ? 1 : 0);
 		}
 
 		gl.enable(gl.BLEND);

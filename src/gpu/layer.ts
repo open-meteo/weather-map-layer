@@ -1496,25 +1496,22 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 * field (fieldDownsample) builds its own small copy instead.
 	 */
 	private particlesReadDirections(g: GpuGridUniforms): boolean {
-		if (!this.particles || this.particles.mode === 'rain') return false;
+		if (!this.particles) return false;
 		const factor = Math.round(this.particles.fieldDownsample ?? 1);
 		return factor <= 1 || g.gridKind === 'gaussian';
 	}
 
 	/** The particle pass's field layer for a plain frame. */
 	private plainParticleLayers(frame: PlainFrame): ParticleFieldLayer[] {
-		if (!this.particles) return [];
-		const g = frame.gridUniforms;
-		const renderer = this.renderer!;
-		if (this.particles.mode === 'rain') {
-			// Rain streaks sample the scalar field itself (e.g. precipitation);
-			// the v slot is unused by the rain update shader.
-			const values = renderer.getValueTexture(frame.values, g.nx, g.ny, frame.stateKey);
-			return [{ gridUniforms: g, valuesTexture: values }];
-		}
-		if (!frame.directions) return [];
+		if (!this.particles || !frame.directions) return [];
 		return [
-			this.particleFieldOf(frame.values, frame.directions, g, frame.fullOrigin, frame.stateKey)
+			this.particleFieldOf(
+				frame.values,
+				frame.directions,
+				frame.gridUniforms,
+				frame.fullOrigin,
+				frame.stateKey
+			)
 		];
 	}
 
@@ -1524,7 +1521,6 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		mix: number
 	): { valuesTexture: WebGLTexture; directionsTexture: WebGLTexture } | undefined {
 		if (mix >= 1 || !this.particlePrev || !this.particles) return undefined;
-		if (this.particles.mode === 'rain') return undefined;
 		// particlePrev is only set for same-geometry commits, so the previous
 		// arrays share the current frame's texture dimensions (and downsample
 		// onto the same coarse lattice).
@@ -1550,7 +1546,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		g: GpuGridUniforms,
 		fullOrigin: [number, number] | undefined,
 		stateKey?: string
-	): ParticleFieldLayer & { directionsTexture: WebGLTexture } {
+	): ParticleFieldLayer {
 		const renderer = this.renderer!;
 		const factor = Math.round(this.particles?.fieldDownsample ?? 1);
 		if (factor > 1 && (g.gridKind === 'regular' || g.gridKind === 'projected')) {

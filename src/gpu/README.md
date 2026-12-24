@@ -88,8 +88,7 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   warp through mercator space on the globe and over terrain), so trails
   survive pan/zoom/rotate/pitch and the globe transition; only a projection
   variant switch clears them. Any variable with a direction pair animates
-  (waves, swell, currents); `shape: 'dash'` draws motion-oriented dashes and
-  `mode: 'rain'` falling streaks whose alpha follows the scalar field.
+  (waves, swell, currents); `shape: 'dash'` draws motion-oriented dashes.
   Requires `EXT_color_buffer_float` (else the pass is a no-op).
 - **Contour isolines** (`setContours`): `fwidth`-antialiased screen-space
   lines over the composite value in the same fragment pass, at every multiple
