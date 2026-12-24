@@ -6,7 +6,12 @@ import {
 	decodeCellCentres,
 	encodeCellCentres
 } from '../grids/latband/centres';
-import { onGridLoadProgress, registerGeometry, setTriangulator } from '../grids/latband/geometry';
+import {
+	buildGeometry,
+	onGridLoadProgress,
+	registerGeometry,
+	setGeometryBuilder
+} from '../grids/latband/geometry';
 import type { GridLoadProgress } from '../grids/latband/geometry';
 import { LatBandGrid, parseLatBand } from '../grids/latband/latband';
 import { lat2tile, lon2tile, tile2lat, tile2lon } from '../utils/math';
@@ -521,14 +526,14 @@ describe('GridFactory', () => {
 
 	test('preload fetches and triangulates a geometry once', async () => {
 		const fetch = vi.fn(async () => new Response(globalCentres.slice(0)));
-		const triangulate = vi.fn(async (buffer: ArrayBufferLike) => LatBandGrid.triangulate(buffer));
+		const build = vi.fn(buildGeometry);
 		vi.stubGlobal('fetch', fetch);
-		setTriangulator(triangulate);
+		setGeometryBuilder(build);
 		const data = { ...globalData, geometry: 'test://preload' };
 		await Promise.all([GridFactory.preload(data), GridFactory.preload(data)]);
 		await GridFactory.preload(data);
 		expect(fetch).toHaveBeenCalledTimes(1);
-		expect(triangulate).toHaveBeenCalledTimes(1);
+		expect(build).toHaveBeenCalledTimes(1);
 		const [{ geometry }] = GridFactory.sharedGeometry(data);
 		expect(new Uint8Array(geometry.buffer)).toEqual(new Uint8Array(globalFile));
 		expect(geometry.triangulation.triangles.length / 3).toBe(2 * 4000 - 4);
@@ -578,7 +583,7 @@ describe('GridFactory', () => {
 					: new Response(body, { headers: { 'Content-Length': String(body.byteLength) } })
 			)
 		);
-		setTriangulator(async (buffer) => LatBandGrid.triangulate(buffer));
+		setGeometryBuilder(buildGeometry);
 		await GridFactory.preload({ ...globalData, geometry: 'test://progress' });
 		const phases = reports.map((progress) => progress.phase);
 		expect(phases[0]).toBe('download');

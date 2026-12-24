@@ -3,7 +3,6 @@ import tileWorkerUrl from './worker?worker&url';
 
 import type {
 	GridGeometry,
-	LatBandTriangulation,
 	TilePromise,
 	TileRequest,
 	TileResult,
@@ -37,7 +36,7 @@ export class WorkerPool {
 	private pendingTriangulations = new Map<
 		string,
 		{
-			resolve: (triangulation: LatBandTriangulation) => void;
+			resolve: (geometry: GridGeometry) => void;
 			reject: (error: Error) => void;
 			worker: Worker;
 		}
@@ -80,28 +79,29 @@ export class WorkerPool {
 	}
 
 	/**
-	 * Triangulates a cell index (LatBandGrid.triangulate) in a worker, where
-	 * the seconds a global grid takes do not block the page. The result lives
-	 * in SharedArrayBuffers where available, so sharing it costs no copies.
+	 * Builds a grid's geometry from its cell centres file (buildGeometry) in a
+	 * worker, where the seconds a global grid takes do not block the page. The
+	 * file is handed over, and the result lives in SharedArrayBuffers where
+	 * available, so sharing it costs no copies.
 	 */
-	public triangulate(buffer: ArrayBufferLike): Promise<LatBandTriangulation> {
+	public buildGeometry(file: ArrayBuffer): Promise<GridGeometry> {
 		const worker = this.getNextWorker();
 		if (!worker) return Promise.reject(new Error('No workers available (likely running in SSR)'));
 		const key = `triangulate:${this.nextTriangulation++}`;
 		return new Promise((resolve, reject) => {
 			this.pendingTriangulations.set(key, { resolve, reject, worker });
-			const message: WorkerTriangulateRequest = { type: 'triangulate', key, buffer };
-			worker.postMessage(message);
+			const message: WorkerTriangulateRequest = { type: 'triangulate', key, file };
+			worker.postMessage(message, [file]);
 		});
 	}
 
 	private handleMessage(message: MessageEvent): void {
 		if (message.data.type === 'triangulated') {
-			const { key, triangulation, error } = message.data as WorkerTriangulateResponse;
+			const { key, geometry, error } = message.data as WorkerTriangulateResponse;
 			const pending = this.pendingTriangulations.get(key);
 			this.pendingTriangulations.delete(key);
-			if (triangulation) pending?.resolve(triangulation);
-			else pending?.reject(new Error(`Triangulation failed: ${error}`));
+			if (geometry) pending?.resolve(geometry);
+			else pending?.reject(new Error(`Building the grid geometry failed: ${error}`));
 			return;
 		}
 		const data = message.data as WorkerResponse;

@@ -78,6 +78,13 @@ const CANDIDATES = 16;
 // the acceptance radius, and the longest triangle edge kept (see triangulation.ts)
 const ACCEPT_SPACINGS = 1.5;
 const MAX_EDGE_SPACINGS = Math.sqrt(3) * ACCEPT_SPACINGS;
+// the reach of a lookup's first pass, which finds the centre of nearly every
+// coordinate inside the grid
+const NEAR_SPACINGS = 1.05;
+// the mean centre spacing in pixels from which a tile fills triangles
+const RASTER_MIN_CELL_PX = 0.75;
+// the largest block of pixels 'nearest' fills from its corners
+const MAX_NEAREST_BLOCK = 32;
 
 export const parseLatBand = (buffer: ArrayBufferLike): LatBandIndex => {
 	if (buffer.byteLength < HEADER_BYTES) throw new Error('LATBAND1 index is truncated');
@@ -149,6 +156,12 @@ export class LatBandGrid implements GridInterface {
 	/** The Delaunay triangulation of the centres, shared with the GPU layer. */
 	readonly triangulation: LatBandTriangulation;
 
+	// the radius the first pass of a lookup scans (see scan), and the squared
+	// chord distance of the centre the last scanBuckets call found
+	private readonly nearRadius: number;
+	private readonly nearChord2: number;
+	private scanDist = 0;
+
 	// neighbourhood of the last query, nearest first (see search)
 	private readonly candId = new Int32Array(CANDIDATES);
 	private readonly candDist = new Float64Array(CANDIDATES);
@@ -174,6 +187,8 @@ export class LatBandGrid implements GridInterface {
 		this.acceptRadius = ACCEPT_SPACINGS * this.index.spacing;
 		this.gatherRadius = 2.5 * this.index.spacing;
 		this.acceptChord2 = 4 * Math.sin(this.acceptRadius / 2) ** 2;
+		this.nearRadius = Math.min(this.acceptRadius, NEAR_SPACINGS * this.index.spacing);
+		this.nearChord2 = 4 * Math.sin(this.nearRadius / 2) ** 2;
 		this.gatherChord2 = 4 * Math.sin(this.gatherRadius / 2) ** 2;
 		this.triangleReach = MAX_EDGE_SPACINGS * this.index.spacing;
 		this.bounds = this.computeBounds();
@@ -280,21 +295,68 @@ export class LatBandGrid implements GridInterface {
 	 * nearest first.
 	 */
 	private search(lat: number, lon: number, gather: boolean): number {
-		const index = this.index;
 		const latR = degreesToRadians(Math.max(-90, Math.min(90, lat)));
 		const lonR = degreesToRadians(normalizeLon(lon));
 		const cosLat = Math.cos(latR);
-		const px = cosLat * Math.cos(lonR);
-		const py = cosLat * Math.sin(lonR);
-		const pz = Math.sin(latR);
+		return this.scan(
+			latR,
+			lonR,
+			cosLat,
+			cosLat * Math.cos(lonR),
+			cosLat * Math.sin(lonR),
+			Math.sin(latR),
+			gather
+		);
+	}
+
+	/**
+	 * `search` for a coordinate given in radians with its unit vector, which a
+	 * tile computes once per row and column instead of once per pixel.
+	 */
+	private scan(
+		latR: number,
+		lonR: number,
+		cosLat: number,
+		px: number,
+		py: number,
+		pz: number,
+		gather: boolean
+	): number {
+		this.candCount = 0;
+		if (!gather) {
+			// A coordinate inside the grid has its centre within about one spacing
+			// (a triangle's corners lie one spacing from its centre), so the buckets
+			// within that reach settle most lookups; only one without a centre
+			// that close (outside the grid, or in a gap) scans the full radius.
+			const near = this.scanBuckets(latR, lonR, cosLat, px, py, pz, this.nearRadius, false);
+			if (near >= 0 && this.scanDist <= this.nearChord2) return near;
+		}
 		const radius = gather ? this.gatherRadius : this.acceptRadius;
-		const limit = gather ? this.gatherChord2 : this.acceptChord2;
+		return this.scanBuckets(latR, lonR, cosLat, px, py, pz, radius, gather);
+	}
+
+	/**
+	 * Nearest centre within the acceptance radius among the buckets reaching
+	 * `radius` around the coordinate, or -1; its squared chord distance is left
+	 * in `scanDist`.
+	 */
+	private scanBuckets(
+		latR: number,
+		lonR: number,
+		cosLat: number,
+		px: number,
+		py: number,
+		pz: number,
+		radius: number,
+		gather: boolean
+	): number {
+		const index = this.index;
+		const limit = this.gatherChord2;
 		const bandReach = Math.ceil(radius / this.bandHeight);
 		const band = Math.floor((latR + Math.PI / 2) / this.bandHeight);
 		const halfWidth = Math.min(Math.PI, radius / Math.max(cosLat, 1e-6));
 		let best = -1;
 		let bestDist = this.acceptChord2;
-		this.candCount = 0;
 		for (let b = band - bandReach; b <= band + bandReach; b++) {
 			const bi = b - index.firstBand;
 			if (bi < 0 || bi >= index.bands.length) continue;
@@ -331,6 +393,7 @@ export class LatBandGrid implements GridInterface {
 				}
 			}
 		}
+		this.scanDist = bestDist;
 		return best;
 	}
 
@@ -602,26 +665,124 @@ export class LatBandGrid implements GridInterface {
 		method: InterpolationMethod
 	): Float32Array {
 		const out = new Float32Array(tileSize * tileSize).fill(NaN);
-		const lons = new Float64Array(tileSize);
-		for (let j = 0; j < tileSize; j++) lons[j] = tile2lon(x + (j + 0.5) / tileSize, z);
-		if (method !== 'nearest') this.rasteriseLinear(values, x, y, z, tileSize, out);
-		// nearest fill: the whole tile for 'nearest', otherwise only the pixels the
-		// triangulation left out (beyond the outermost centres of a limited-area
-		// grid, or triangles with a missing value)
-		for (let i = 0; i < tileSize; i++) {
-			const lat = tile2lat(y + (i + 0.5) / tileSize, z);
-			const row = i * tileSize;
-			for (let j = 0; j < tileSize; j++) {
-				if (method !== 'nearest' && out[row + j] === out[row + j]) continue;
-				const cell = this.search(lat, lons[j], false);
-				if (cell >= 0) out[row + j] = values[cell - this.nxStart];
+		// The mean centre spacing in pixels, where the tile is nearest the equator
+		// and its cells smallest. Triangles are filled once a cell spans about a
+		// pixel. Below that a tile holds more triangles than pixels, each pixel
+		// shows one cell of many either way, and looking up its nearest centre is
+		// the cheaper way to pick it, for every method.
+		const worldPx = 2 ** z * tileSize;
+		const north = tile2lat(y, z);
+		const south = tile2lat(y + 1, z);
+		const equatorward = north * south <= 0 ? 0 : Math.min(Math.abs(north), Math.abs(south));
+		const cellPx =
+			(this.index.spacing * worldPx) / (2 * Math.PI) / Math.cos(degreesToRadians(equatorward));
+		const interpolate = method !== 'nearest' && cellPx >= RASTER_MIN_CELL_PX;
+		if (interpolate) this.rasterise(values, x, y, z, tileSize, out);
+
+		// The nearest centre of every pixel, or when interpolating of those the
+		// triangles left out: beyond the outermost centres of a limited-area grid,
+		// or in a triangle with a missing value. A row shares its latitude and a
+		// column its longitude.
+		const lonR = new Float64Array(tileSize);
+		const cosLon = new Float64Array(tileSize);
+		const sinLon = new Float64Array(tileSize);
+		const latR = new Float64Array(tileSize);
+		const cos = new Float64Array(tileSize);
+		const sin = new Float64Array(tileSize);
+		for (let k = 0; k < tileSize; k++) {
+			lonR[k] = degreesToRadians(tile2lon(x + (k + 0.5) / tileSize, z));
+			cosLon[k] = Math.cos(lonR[k]);
+			sinLon[k] = Math.sin(lonR[k]);
+			latR[k] = degreesToRadians(tile2lat(y + (k + 0.5) / tileSize, z));
+			cos[k] = Math.cos(latR[k]);
+			sin[k] = Math.sin(latR[k]);
+		}
+		const cellAt = (i: number, j: number): number =>
+			this.scan(latR[i], lonR[j], cos[i], cos[i] * cosLon[j], cos[i] * sinLon[j], sin[i], false);
+		if (interpolate) {
+			for (let i = 0; i < tileSize; i++) {
+				for (let j = 0; j < tileSize; j++) {
+					const pixel = i * tileSize + j;
+					if (out[pixel] === out[pixel]) continue;
+					const cell = cellAt(i, j);
+					if (cell >= 0) out[pixel] = values[cell - this.nxStart];
+				}
 			}
+			return out;
+		}
+
+		let block = 1;
+		while (block * 2 <= cellPx && block < MAX_NEAREST_BLOCK) block *= 2;
+		// below a few pixels per cell most blocks straddle a border
+		if (block < 4) {
+			for (let i = 0; i < tileSize; i++) {
+				for (let j = 0; j < tileSize; j++) {
+					const cell = cellAt(i, j);
+					if (cell >= 0) out[i * tileSize + j] = values[cell - this.nxStart];
+				}
+			}
+			return out;
+		}
+
+		// A cell is convex, so a block of pixels whose four corners share their
+		// nearest centre lies in that cell as a whole. Blocks start at up to half
+		// a cell and are halved where the corners differ, which leaves the search
+		// to the pixels along the cell borders.
+		const UNKNOWN = -2;
+		const cells = new Int32Array(tileSize * tileSize).fill(UNKNOWN);
+		// Outside the grid nothing is convex: the edge of the outermost cells
+		// bulges between a block's corners. Such a block is empty only if no
+		// centre lies within the gather radius of its middle, which reaches
+		// further than the acceptance radius by more than half a block.
+		const empty = (i0: number, j0: number, i1: number, j1: number): boolean => {
+			if (i1 - i0 <= 1 && j1 - j0 <= 1) return true;
+			const i = (i0 + i1) >> 1;
+			const j = (j0 + j1) >> 1;
+			this.scan(latR[i], lonR[j], cos[i], cos[i] * cosLon[j], cos[i] * sinLon[j], sin[i], true);
+			return this.candCount === 0;
+		};
+		const known = (i: number, j: number): number => {
+			const pixel = i * tileSize + j;
+			if (cells[pixel] === UNKNOWN) cells[pixel] = cellAt(i, j);
+			return cells[pixel];
+		};
+		const fill = (i0: number, j0: number, i1: number, j1: number): void => {
+			const cell = known(i0, j0);
+			// all four looked up, so the smallest block ends with every pixel known
+			const top = known(i0, j1);
+			const left = known(i1, j0);
+			const corner = known(i1, j1);
+			if (
+				top === cell &&
+				left === cell &&
+				corner === cell &&
+				(cell >= 0 || empty(i0, j0, i1, j1))
+			) {
+				for (let i = i0; i <= i1; i++) cells.fill(cell, i * tileSize + j0, i * tileSize + j1 + 1);
+				return;
+			}
+			if (i1 - i0 <= 1 && j1 - j0 <= 1) return;
+			const im = (i0 + i1) >> 1;
+			const jm = (j0 + j1) >> 1;
+			fill(i0, j0, im, jm);
+			fill(i0, jm, im, j1);
+			fill(im, j0, i1, jm);
+			fill(im, jm, i1, j1);
+		};
+		const last = tileSize - 1;
+		for (let i0 = 0; i0 < last || i0 === 0; i0 += block) {
+			for (let j0 = 0; j0 < last || j0 === 0; j0 += block) {
+				fill(i0, j0, Math.min(i0 + block, last), Math.min(j0 + block, last));
+			}
+		}
+		for (let pixel = 0; pixel < cells.length; pixel++) {
+			if (cells[pixel] >= 0) out[pixel] = values[cells[pixel] - this.nxStart];
 		}
 		return out;
 	}
 
 	// The grid's triangles over the tile, Gouraud-filled in pixel space
-	private rasteriseLinear(
+	private rasterise(
 		values: Float32Array,
 		x: number,
 		y: number,
@@ -630,37 +791,10 @@ export class LatBandGrid implements GridInterface {
 		out: Float32Array
 	): void {
 		const { triangles, mercator } = this.triangulation;
+		const { nxStart } = this;
 		const worldPx = 2 ** z * tileSize;
-		const fill = (
-			ax: number,
-			ay: number,
-			bx: number,
-			by: number,
-			cx: number,
-			cy: number,
-			va: number,
-			vb: number,
-			vc: number
-		) => {
-			const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
-			if (d === 0) return;
-			const inv = 1 / d;
-			const minX = Math.max(0, Math.floor(Math.min(ax, bx, cx)));
-			const maxX = Math.min(tileSize - 1, Math.ceil(Math.max(ax, bx, cx)));
-			const minY = Math.max(0, Math.floor(Math.min(ay, by, cy)));
-			const maxY = Math.min(tileSize - 1, Math.ceil(Math.max(ay, by, cy)));
-			for (let py = minY; py <= maxY; py++) {
-				const sy = py + 0.5;
-				const row = py * tileSize;
-				for (let px = minX; px <= maxX; px++) {
-					const sx = px + 0.5;
-					const l0 = ((by - cy) * (sx - cx) + (cx - bx) * (sy - cy)) * inv;
-					const l1 = ((cy - ay) * (sx - cx) + (ax - cx) * (sy - cy)) * inv;
-					const l2 = 1 - l0 - l1;
-					if (l0 >= 0 && l1 >= 0 && l2 >= 0) out[row + px] = l0 * va + l1 * vb + l2 * vc;
-				}
-			}
-		};
+		const originX = x * tileSize;
+		const originY = y * tileSize;
 		const lonL = tile2lon(x, z);
 		// tile2lon normalises to [-180, 180), so the east edge of the last column wraps
 		let lonR = tile2lon(x + 1, z);
@@ -670,26 +804,43 @@ export class LatBandGrid implements GridInterface {
 				const a = triangles[3 * t];
 				const b = triangles[3 * t + 1];
 				const c = triangles[3 * t + 2];
-				const va = values[a - this.nxStart];
-				const vb = values[b - this.nxStart];
-				const vc = values[c - this.nxStart];
-				if (!isFinite(va) || !isFinite(vb) || !isFinite(vc)) continue;
-				const ay = mercator[2 * a + 1] * worldPx - y * tileSize;
-				const by = mercator[2 * b + 1] * worldPx - y * tileSize;
-				const cy = mercator[2 * c + 1] * worldPx - y * tileSize;
-				if (Math.max(ay, by, cy) < 0 || Math.min(ay, by, cy) > tileSize) continue;
+				const ay = mercator[2 * a + 1] * worldPx - originY;
+				const by = mercator[2 * b + 1] * worldPx - originY;
+				const cy = mercator[2 * c + 1] * worldPx - originY;
+				const minY = Math.max(0, Math.floor(Math.min(ay, by, cy)));
+				const maxY = Math.min(tileSize - 1, Math.ceil(Math.max(ay, by, cy)));
+				if (minY > maxY) continue;
+				const va = values[a - nxStart];
+				const vb = values[b - nxStart];
+				const vc = values[c - nxStart];
+				if (!(isFinite(va) && isFinite(vb) && isFinite(vc))) continue;
 				// the copy of the first corner nearest the tile, the others next to it
-				let ax = mercator[2 * a] * worldPx - x * tileSize;
+				let ax = mercator[2 * a] * worldPx - originX;
 				ax -= Math.round((ax - tileSize / 2) / worldPx) * worldPx;
-				let bx = mercator[2 * b] * worldPx - x * tileSize;
+				let bx = mercator[2 * b] * worldPx - originX;
 				bx -= Math.round((bx - ax) / worldPx) * worldPx;
-				let cx = mercator[2 * c] * worldPx - x * tileSize;
+				let cx = mercator[2 * c] * worldPx - originX;
 				cx -= Math.round((cx - ax) / worldPx) * worldPx;
+				const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+				if (d === 0) continue;
+				const inv = 1 / d;
 				// a triangle across the antimeridian also shows on the far side of a
 				// zoom-0 tile
 				for (let shift = -worldPx; shift <= worldPx; shift += worldPx) {
-					if (Math.max(ax, bx, cx) + shift < 0 || Math.min(ax, bx, cx) + shift > tileSize) continue;
-					fill(ax + shift, ay, bx + shift, by, cx + shift, cy, va, vb, vc);
+					const minX = Math.max(0, Math.floor(Math.min(ax, bx, cx) + shift));
+					const maxX = Math.min(tileSize - 1, Math.ceil(Math.max(ax, bx, cx) + shift));
+					if (minX > maxX) continue;
+					for (let py = minY; py <= maxY; py++) {
+						const sy = py + 0.5;
+						const row = py * tileSize;
+						for (let px = minX; px <= maxX; px++) {
+							const sx = px + 0.5 - shift;
+							const l0 = ((by - cy) * (sx - cx) + (cx - bx) * (sy - cy)) * inv;
+							const l1 = ((cy - ay) * (sx - cx) + (ax - cx) * (sy - cy)) * inv;
+							const l2 = 1 - l0 - l1;
+							if (l0 >= 0 && l1 >= 0 && l2 >= 0) out[row + px] = l0 * va + l1 * vb + l2 * vc;
+						}
+					}
 				}
 			}
 		});

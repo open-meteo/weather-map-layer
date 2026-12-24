@@ -1,8 +1,8 @@
 // Grid geometry fetched from outside the bundle: a native ICON grid's cell
 // centres (centres.ts), the cell index built from them (latband.ts) and its
 // triangulation, keyed by the URL of the centres. The main thread loads them
-// once through GridFactory.preload, triangulating in a tile worker, and hands
-// index and triangulation to the tile workers (WorkerPool.share), which
+// once through GridFactory.preload, building index and triangulation in a
+// tile worker, and hands both to the tile workers (WorkerPool.share), which
 // register them here before any tile of that grid is rendered.
 import { buildLatBand, decodeCellCentres } from './centres';
 import { LatBandGrid } from './latband';
@@ -14,17 +14,24 @@ export interface GridGeometry {
 	triangulation: LatBandTriangulation;
 }
 
-/** Computes a cell index's triangulation; the om protocol runs it in a tile worker. */
-export type Triangulator = (buffer: ArrayBufferLike) => Promise<LatBandTriangulation>;
+/**
+ * Builds a grid's geometry from its cell centres file: the cell index and its
+ * triangulation, in SharedArrayBuffers where available, so that every tile
+ * worker can use the one copy.
+ */
+export const buildGeometry = async (file: ArrayBuffer): Promise<GridGeometry> => {
+	const Buffer = typeof SharedArrayBuffer !== 'undefined' ? SharedArrayBuffer : ArrayBuffer;
+	const buffer = buildLatBand(await decodeCellCentres(file), Buffer);
+	return { buffer, triangulation: LatBandGrid.triangulate(buffer, Buffer) };
+};
 
-let triangulator: Triangulator = async (buffer) =>
-	LatBandGrid.triangulate(
-		buffer,
-		typeof SharedArrayBuffer !== 'undefined' ? SharedArrayBuffer : ArrayBuffer
-	);
+/** Builds a geometry from its file; the om protocol does it in a tile worker. */
+export type GeometryBuilder = (file: ArrayBuffer) => Promise<GridGeometry>;
 
-export const setTriangulator = (triangulate: Triangulator): void => {
-	triangulator = triangulate;
+let builder: GeometryBuilder = buildGeometry;
+
+export const setGeometryBuilder = (build: GeometryBuilder): void => {
+	builder = build;
 };
 
 /** How far a grid geometry has loaded (see onGridLoadProgress). */
@@ -120,15 +127,9 @@ export const loadGeometry = (url: string): Promise<void> => {
 					file.set(chunk, offset);
 					offset += chunk.byteLength;
 				}
-				// On cross-origin isolated pages a SharedArrayBuffer lets every tile
-				// worker use this one index; elsewhere each worker receives a clone.
-				const buffer = buildLatBand(
-					await decodeCellCentres(file.buffer),
-					typeof SharedArrayBuffer !== 'undefined' ? SharedArrayBuffer : ArrayBuffer
-				);
 				progress.phase = 'triangulate';
 				report(progress);
-				registerGeometry(url, { buffer, triangulation: await triangulator(buffer) });
+				registerGeometry(url, await builder(file.buffer));
 				progress.phase = 'ready';
 				report(progress);
 			} catch (error) {

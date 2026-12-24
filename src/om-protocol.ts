@@ -8,7 +8,7 @@ import { COLOR_SCALES_WITH_ALIASES as defaultColorScales } from './utils/styling
 
 import { domainOptions as defaultDomainOptions } from './domains';
 import { GridFactory } from './grids/index';
-import { setTriangulator } from './grids/latband/geometry';
+import { setGeometryBuilder } from './grids/latband/geometry';
 import { defaultFileReaderConfig } from './om-file-reader';
 import {
 	DEFAULT_MAX_STATES_WITH_DATA,
@@ -32,8 +32,8 @@ import type {
 } from './types';
 
 const workerPool = new WorkerPool();
-// A native ICON grid's triangulation takes seconds: off the main thread.
-setTriangulator((buffer) => workerPool.triangulate(buffer));
+// A native ICON grid's index and triangulation take seconds: off the main thread.
+setGeometryBuilder((file) => workerPool.buildGeometry(file));
 
 export const defaultOmProtocolSettings: OmProtocolSettings = {
 	// static

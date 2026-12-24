@@ -11,8 +11,7 @@ import { makeColorSampler } from './utils/styling';
 import { generateWindBarbs } from './utils/wind-barbs';
 
 import { GridFactory } from './grids/index';
-import { registerGeometry } from './grids/latband/geometry';
-import { LatBandGrid } from './grids/latband/latband';
+import { buildGeometry, registerGeometry } from './grids/latband/geometry';
 
 import type { WorkerRequest, WorkerTriangulateResponse } from './types';
 
@@ -23,18 +22,16 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 	}
 
 	if (message.data.type === 'triangulate') {
-		const { key, buffer } = message.data;
+		const { key, file } = message.data;
 		let response: WorkerTriangulateResponse;
 		const transfer: ArrayBuffer[] = [];
 		try {
-			const shared = typeof SharedArrayBuffer !== 'undefined';
-			const triangulation = LatBandGrid.triangulate(
-				buffer,
-				shared ? SharedArrayBuffer : ArrayBuffer
-			);
-			response = { type: 'triangulated', key, triangulation };
-			if (!shared) {
-				for (const array of Object.values(triangulation)) transfer.push(array.buffer);
+			const geometry = await buildGeometry(file);
+			response = { type: 'triangulated', key, geometry };
+			// shared memory goes by reference, anything else is handed over
+			if (geometry.buffer instanceof ArrayBuffer) {
+				transfer.push(geometry.buffer);
+				for (const array of Object.values(geometry.triangulation)) transfer.push(array.buffer);
 			}
 		} catch (error) {
 			response = { type: 'triangulated', key, error: String(error) };

@@ -195,17 +195,17 @@ export interface SharedGeometry {
 	geometry: GridGeometry;
 }
 
-/** Triangulate a cell index (see WorkerPool.triangulate). */
+/** Build a grid's geometry from its cell centres file (see WorkerPool.buildGeometry). */
 export interface WorkerTriangulateRequest {
 	type: 'triangulate';
 	key: string;
-	buffer: ArrayBufferLike;
+	file: ArrayBuffer;
 }
 
 export interface WorkerTriangulateResponse {
 	type: 'triangulated';
 	key: string;
-	triangulation?: LatBandTriangulation;
+	geometry?: GridGeometry;
 	error?: string;
 }
 
