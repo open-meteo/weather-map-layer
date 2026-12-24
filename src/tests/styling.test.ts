@@ -88,4 +88,14 @@ describe('getColorScale', () => {
 		expect(scale.type).toBe('breakpoint');
 		if (scale.type === 'breakpoint') expect(scale.breakpoints[0]).toBe(0);
 	});
+
+	test('snow_density resolves to its own kg/m³ scale', () => {
+		const scale = getColorScale('snow_density', false);
+		expect(scale.unit).toBe('kg/m³');
+		expect(scale.type).toBe('breakpoint');
+		if (scale.type === 'breakpoint') expect(scale.breakpoints[0]).toBe(0);
+		expect(getColor(scale, 0, false)[3]).toBe(0);
+		expect(getColor(scale, 100, false)[3]).toBeGreaterThan(0);
+		expect(getColor(scale, 500, false)).not.toEqual(getColor(scale, 100, false));
+	});
 });
