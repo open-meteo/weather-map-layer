@@ -43,19 +43,25 @@ describe('gpu shader source', () => {
 	it('assembles the native ICON mesh shaders', () => {
 		for (const interpolation of INTERPOLATIONS) {
 			const source = fragmentSource({ layers: [{ gridKind: 'latband' }], interpolation });
-			expect(source).toContain('latbandValue(v_cells, v_cellsAcross)');
+			const smooth = interpolation !== 'nearest' && interpolation !== 'linear';
+			expect(source).toContain(
+				smooth ? 'latbandValue(v_fan, v_patchA, v_patchB, v_range)' : 'latbandValue(v_fan)'
+			);
 			expect(source).not.toContain('blendedValue');
-			// Nearest picks a centre, the other methods interpolate on the triangle.
-			expect(source.includes('dot(v_bary, cells)')).toBe(interpolation !== 'nearest');
+			// Nearest picks a cell, linear interpolates on the fan triangle and the
+			// smooth methods follow the cubic patch, held within the ring's values.
+			expect(source.includes('dot(v_bary, fan)')).toBe(interpolation !== 'nearest');
+			expect(source.includes('clamp(value, range.x, range.y)')).toBe(smooth);
+
+			const vertex = latbandVertexSource(
+				{ variantName: 'mercator', vertexShaderPrelude: '', define: '' },
+				false,
+				smooth
+			);
+			expect(vertex).toContain('gl_VertexID');
+			expect(vertex).toContain('u_meshPolygons');
+			expect(vertex.includes('u_meshNeighbours')).toBe(smooth);
 		}
-		const vertex = latbandVertexSource({
-			variantName: 'mercator',
-			vertexShaderPrelude: '',
-			define: ''
-		});
-		expect(vertex).toContain('gl_VertexID');
-		expect(vertex).toContain('u_meshTriangles');
-		expect(vertex).toContain('u_meshNeighbours');
 	});
 
 	it('assembles a multi-layer seamless shader', () => {

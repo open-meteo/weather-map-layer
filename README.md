@@ -345,7 +345,7 @@ The modifier suffix on `current_time_` controls the rounding granularity when sn
 
 ## Native ICON Grids
 
-The `*_native` ICON domains draw the model's own triangular cells instead of regridded data. The cell centres of each grid are a separate file (1–2.5 MB), downloaded the first time such a domain is shown and kept in the browser's Cache Storage (cache `grid-geometry`), so later page loads read it from there. The cell index and the triangulation are built from it once per page; the triangulation runs in a worker and takes a few seconds for the global grid. Tiles, the GPU layer and point values then all interpolate on the same triangles, at full resolution. `onGridLoadProgress` reports both phases, e.g. for a progress display:
+The `*_native` ICON domains draw the model's own triangular cells instead of regridded data. The cell centres of each grid are a separate file (1–2.5 MB), downloaded the first time such a domain is shown and kept in the browser's Cache Storage (cache `grid-geometry`), so later page loads read it from there. The cell index and the mesh are built from it once per page, in a worker, which takes a few seconds for the global grid. Tiles, the GPU layer and point values then all interpolate on the same mesh, at full resolution: the hexagons the cell centres form, each filled as a fan around its centre. `linear` interpolates between a hexagon's centre and two neighbouring cells; `cubic` and `monotone` follow a cubic surface over the same fan that takes its slopes from the neighbouring cells and stays within the values around it. `onGridLoadProgress` reports both phases, e.g. for a progress display:
 
 ```ts
 const unsubscribe = OMWeatherMapLayer.onGridLoadProgress(({ url, phase, loaded, total }) => {

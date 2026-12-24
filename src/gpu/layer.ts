@@ -81,6 +81,11 @@ import type {
 	SeamlessLayer
 } from '../types';
 
+// The centre spacing in screen pixels from which a native ICON grid's smooth
+// methods draw their cubic patch. Below it the patch is smaller than the
+// pixels that would show it, and linear costs a third of the lookups.
+const MESH_SMOOTH_MIN_CELL_PX = 2;
+
 export interface WeatherGpuLayerOptions {
 	id?: string;
 	settings?: OmProtocolSettings;
@@ -2187,9 +2192,14 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		this.map?.triggerRepaint();
 	}
 
-	/** A native ICON grid's mesh and its triangles around the current view. */
+	/** A native ICON grid's mesh and its polygons around the current view. */
 	private latbandMeshDraw(grid: LatBandGrid): LatBandMeshDraw {
-		const bounds = this.map!.getBounds();
+		const map = this.map!;
+		const bounds = map.getBounds();
+		// the mean centre spacing in screen pixels, at the middle of the view
+		const worldPx = 512 * 2 ** map.getZoom();
+		const cosLat = Math.cos((map.getCenter().lat * Math.PI) / 180);
+		const cellPx = (grid.spacing * worldPx) / (2 * Math.PI) / Math.max(cosLat, 1e-6);
 		return {
 			triangulation: grid.triangulation,
 			ranges: latbandRanges(grid, [
@@ -2197,7 +2207,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				bounds.getSouth(),
 				bounds.getEast(),
 				bounds.getNorth()
-			])
+			]),
+			smooth: cellPx >= MESH_SMOOTH_MIN_CELL_PX
 		};
 	}
 

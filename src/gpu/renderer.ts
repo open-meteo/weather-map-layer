@@ -17,12 +17,13 @@ import {
 import { rasterizeClipMask } from './clip-mask';
 import { LUT_SIZE, buildColorLut, colorLutKey } from './color-lut';
 import type { GpuGridUniforms } from './grid-uniforms';
-import { MESH_TEX_WIDTH } from './latband-mesh';
+import { FAN_VERTICES, MESH_TEX_WIDTH } from './latband-mesh';
 import type { LatBandMeshDraw } from './latband-mesh';
 import { buildProgram, uploadProjectionUniforms, variantKey } from './program';
 import {
 	MISSING_SENTINEL,
 	fragmentSource,
+	latbandSmooth,
 	latbandVertexSource,
 	layerUniformNames,
 	shaderKey,
@@ -195,10 +196,11 @@ export interface GpuLayerDraw {
 	mesh?: LatBandMeshDraw;
 }
 
-/** A mesh's point and triangle textures (see latbandVertexSource). */
+/** A mesh's textures (see latbandVertexSource). */
 interface GpuLatBandMesh {
 	points: WebGLTexture;
-	triangles: WebGLTexture;
+	polygons: WebGLTexture;
+	centres: WebGLTexture;
 	neighbours: WebGLTexture;
 }
 
@@ -689,7 +691,7 @@ export class WeatherGpuRenderer {
 		return mask;
 	}
 
-	/** Upload (or reuse) a native ICON mesh's point and triangle textures. */
+	/** Upload (or reuse) a native ICON mesh's textures. */
 	private getLatBandMesh(triangulation: LatBandTriangulation): GpuLatBandMesh {
 		const cached = this.latbandMeshes.get(triangulation);
 		if (cached) {
@@ -727,17 +729,20 @@ export class WeatherGpuRenderer {
 			}
 			return texture;
 		};
-		const { mercator, triangles, neighbours } = triangulation;
+		const { mercator, polygons, centres, cellNeighbours } = triangulation;
 		const gpuMesh: GpuLatBandMesh = {
 			points: meshTexture(mercator, 2, gl.RG32F, gl.RG, gl.FLOAT),
-			triangles: meshTexture(triangles, 3, gl.RGB32UI, gl.RGB_INTEGER, gl.UNSIGNED_INT),
-			neighbours: meshTexture(neighbours, 3, gl.RGB32UI, gl.RGB_INTEGER, gl.UNSIGNED_INT)
+			// six cells per polygon: two texels of three
+			polygons: meshTexture(polygons, 3, gl.RGB32UI, gl.RGB_INTEGER, gl.UNSIGNED_INT),
+			centres: meshTexture(centres, 2, gl.RG32F, gl.RG, gl.FLOAT),
+			neighbours: meshTexture(cellNeighbours, 3, gl.RGB32UI, gl.RGB_INTEGER, gl.UNSIGNED_INT)
 		};
 		this.latbandMeshes.set(triangulation, gpuMesh);
 		while (this.latbandMeshes.size > WeatherGpuRenderer.LATBAND_MESH_CACHE_MAX) {
 			const [oldest, evicted] = this.latbandMeshes.entries().next().value!;
 			gl.deleteTexture(evicted.points);
-			gl.deleteTexture(evicted.triangles);
+			gl.deleteTexture(evicted.polygons);
+			gl.deleteTexture(evicted.centres);
 			gl.deleteTexture(evicted.neighbours);
 			this.latbandMeshes.delete(oldest);
 		}
@@ -829,9 +834,12 @@ export class WeatherGpuRenderer {
 			if (!mesh) uploadGridLayerUniforms(gl, u, i, layers[i]);
 		}
 		if (mesh && gpuMesh) {
-			bindTexture('u_meshTriangles', gpuMesh.triangles);
-			bindTexture('u_meshNeighbours', gpuMesh.neighbours);
+			bindTexture('u_meshPolygons', gpuMesh.polygons);
+			bindTexture('u_meshCentres', gpuMesh.centres);
 			bindTexture('u_meshPoints', gpuMesh.points);
+			// only the smooth methods read these two
+			bindTexture('u_meshNeighbours', gpuMesh.neighbours);
+			gl.uniform1f(u('u_meshSmooth'), mesh.smooth ? 1 : 0);
 			gl.uniform1i(u('u_meshWidth'), MESH_TEX_WIDTH);
 			gl.uniform1i(u('u_valuesWidth'), layers[0].gridUniforms.nx);
 		}
@@ -895,11 +903,11 @@ export class WeatherGpuRenderer {
 			for (const offset of opts.worldOffsets ?? [0]) {
 				gl.uniform1f(u('u_worldOffset'), offset);
 				if (elevation) uploadSurfaceQuad(gl, u, elevation, offset);
-				// The first triangle as a uniform rather than drawArrays' first:
+				// The first polygon as a uniform rather than drawArrays' first:
 				// gl_VertexID then counts from zero on every implementation.
 				for (let i = 0; i < mesh.ranges.length; i += 2) {
-					gl.uniform1i(u('u_triangleOffset'), mesh.ranges[i]);
-					gl.drawArrays(gl.TRIANGLES, 0, 3 * mesh.ranges[i + 1]);
+					gl.uniform1i(u('u_polygonOffset'), mesh.ranges[i]);
+					gl.drawArrays(gl.TRIANGLES, 0, FAN_VERTICES * mesh.ranges[i + 1]);
 				}
 			}
 			gl.bindVertexArray(null);
@@ -1117,9 +1125,10 @@ ${VISIBILITY_VERTEX_BODY}`,
 			if (mask) gl.deleteTexture(mask.texture);
 		}
 		this.clipMasks.clear();
-		for (const { points, triangles, neighbours } of this.latbandMeshes.values()) {
+		for (const { points, polygons, centres, neighbours } of this.latbandMeshes.values()) {
 			gl.deleteTexture(points);
-			gl.deleteTexture(triangles);
+			gl.deleteTexture(polygons);
+			gl.deleteTexture(centres);
 			gl.deleteTexture(neighbours);
 		}
 		this.latbandMeshes.clear();
@@ -1226,7 +1235,7 @@ ${VISIBILITY_VERTEX_BODY}`,
 		// set varies per shader variant, so a fixed name list would not fit.
 		const vertex =
 			spec.layers[0].gridKind === 'latband'
-				? latbandVertexSource(shaderData, elevated)
+				? latbandVertexSource(shaderData, elevated, latbandSmooth(spec.interpolation))
 				: vertexSource(shaderData, elevated);
 		const info: ProgramInfo = {
 			...buildProgram(this.gl, vertex, fragmentSource(spec)),
