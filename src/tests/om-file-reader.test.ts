@@ -35,8 +35,18 @@ class FakeVariable {
 		return this.factor;
 	}
 
-	async read(): Promise<Float32Array> {
-		return new Float32Array(this.values);
+	/** Chunks of four along the last dimension. */
+	getChunkDimensions(): number[] {
+		return [1, 4];
+	}
+
+	/** The spans of the last dimension the file reader asked for, in order of asking. */
+	reads: Array<{ start: number; end: number }> = [];
+
+	async read(options?: { ranges?: Array<{ start: number; end: number }> }): Promise<Float32Array> {
+		const span = options?.ranges?.[1] ?? { start: 0, end: this.values.length };
+		this.reads.push(span);
+		return new Float32Array(this.values.slice(span.start, span.end));
 	}
 
 	async readPrefetch(): Promise<void> {
@@ -370,6 +380,77 @@ describe('humidity-derived default rules', () => {
 		const wetBulb = await reader.readVariable('file.om', 'wet_bulb_temperature_2m');
 		expect(wetBulb.values?.[1]).toBeCloseTo(25.596, 2);
 		expect(wetBulb.scaleFactor).toBe(20);
+	});
+});
+
+describe('reading runs of the last dimension', () => {
+	const stored = Array.from({ length: 18 }, (_, i) => i);
+	const sparse = (...spans: Array<[number, number]>) =>
+		stored.map((value) =>
+			spans.some(([start, end]) => value >= start && value < end) ? value : NaN
+		);
+
+	it("reads each run widened to the file's chunks, into an array of the full length", async () => {
+		file.set('temperature_2m', new FakeVariable(stored, 20));
+		const data = await createReader().readVariable('x.om', 'temperature_2m', null, undefined, {
+			runs: [
+				{ start: 13, end: 14 },
+				{ start: 5, end: 6 }
+			]
+		});
+		expect([...data.values!]).toEqual(sparse([4, 8], [12, 16]));
+		expect(file.get('temperature_2m')!.reads).toEqual([
+			{ start: 4, end: 8 },
+			{ start: 12, end: 16 }
+		]);
+	});
+
+	it('joins runs that meet after widening and keeps to the array at its end', async () => {
+		file.set('temperature_2m', new FakeVariable(stored, 20));
+		const data = await createReader().readVariable('x.om', 'temperature_2m', null, undefined, {
+			runs: [
+				{ start: 9, end: 10 },
+				{ start: 12, end: 13 },
+				{ start: 17, end: 30 }
+			]
+		});
+		expect([...data.values!]).toEqual(sparse([8, 18]));
+		expect(file.get('temperature_2m')!.reads).toEqual([{ start: 8, end: 18 }]);
+	});
+
+	it('reads everything in one piece when the runs leave nothing out', async () => {
+		file.set('temperature_2m', new FakeVariable(stored, 20));
+		const data = await createReader().readVariable('x.om', 'temperature_2m', null, undefined, {
+			runs: [{ start: 0, end: 18 }]
+		});
+		expect([...data.values!]).toEqual(stored);
+		expect(file.get('temperature_2m')!.reads).toEqual([{ start: 0, end: 18 }]);
+	});
+
+	it('reads nothing for a view that needs no cell', async () => {
+		file.set('temperature_2m', new FakeVariable(stored, 20));
+		const data = await createReader().readVariable('x.om', 'temperature_2m', null, undefined, {
+			runs: []
+		});
+		expect([...data.values!]).toEqual(sparse());
+		expect(file.get('temperature_2m')!.reads).toEqual([]);
+	});
+
+	it('derives through a rule from sources read in the same runs', async () => {
+		file.set('wind_u_component_10m', new FakeVariable(stored, 10));
+		file.set(
+			'wind_v_component_10m',
+			new FakeVariable(
+				stored.map(() => 0),
+				10
+			)
+		);
+		const data = await createReader().readVariable('x.om', 'wind_speed_10m', null, undefined, {
+			runs: [{ start: 1, end: 2 }]
+		});
+		expect([...data.values!]).toEqual(sparse([0, 4]));
+		expect(data.directions).toHaveLength(18);
+		expect(file.get('wind_v_component_10m')!.reads).toEqual([{ start: 0, end: 4 }]);
 	});
 });
 

@@ -164,6 +164,14 @@ interface Raster {
 	east: number;
 }
 
+// Cells per block of a covering run (see getCoveringRuns): the chunk length
+// of the cell dimension in the data files.
+const RUN_BLOCK = 1024;
+// Centre spacings a covering run reaches beyond its box.
+const RUN_MARGIN_SPACINGS = 3;
+// Share of the cells from which the runs of a box are replaced by all cells.
+const RUN_WHOLE_SHARE = 0.8;
+
 export class LatBandGrid implements GridInterface {
 	private readonly nx: number;
 	private readonly ny: number;
@@ -379,11 +387,58 @@ export class LatBandGrid implements GridInterface {
 		_east: number
 	): DimensionRange[] {
 		// Cell order is the model's, not spatial: a lat/lon box maps to scattered
-		// indices, so the whole array is read.
+		// indices, so no single range covers it short of the whole array. What a
+		// box needs of it is a list of runs (getCoveringRuns).
 		return [
 			{ start: 0, end: this.ny },
 			{ start: 0, end: this.nx }
 		];
+	}
+
+	/**
+	 * The cells a lat/lon box needs, as runs [start, end) of the cell order in
+	 * whole blocks of `block` cells. The model numbers neighbouring cells close
+	 * together, so a view is a handful of runs and a small share of the array.
+	 * The box is widened by what interpolating at its edge reads: the polygon
+	 * around a point and, for the smooth methods, the cells next to its corners.
+	 * Runs closer than a block are joined, and a box needing nearly everything
+	 * gets the one run of everything.
+	 */
+	getCoveringRuns(
+		south: number,
+		west: number,
+		north: number,
+		east: number,
+		block = RUN_BLOCK
+	): DimensionRange[] {
+		const count = this.index.count;
+		const margin = radiansToDegrees(RUN_MARGIN_SPACINGS * this.index.spacing);
+		const poleward = Math.max(Math.abs(south), Math.abs(north)) + margin;
+		const marginLon = poleward >= 90 ? 360 : margin / Math.cos(degreesToRadians(poleward));
+		// bounds give a box across the antimeridian with its west past its east
+		const eastward = east < west ? east + 360 : east;
+		const needed = new Uint8Array(Math.ceil(count / block));
+		this.forEachRecordInBox(
+			south - margin,
+			west - marginLon,
+			north + margin,
+			eastward + marginLon,
+			(_x, _y, _z, id) => {
+				needed[Math.floor(id / block)] = 1;
+			}
+		);
+		const runs: DimensionRange[] = [];
+		let cells = 0;
+		for (let b = 0; b < needed.length; b++) {
+			if (!needed[b]) continue;
+			const start = b * block;
+			const end = Math.min(count, start + block);
+			const last = runs[runs.length - 1];
+			if (last && start - last.end <= block) last.end = end;
+			else runs.push({ start, end });
+		}
+		for (const run of runs) cells += run.end - run.start;
+		return cells >= RUN_WHOLE_SHARE * count ? [{ start: 0, end: count }] : runs;
 	}
 
 	/**
