@@ -431,6 +431,26 @@ const colorScaleDefinitions: Record<string, ColorScaleDefinition> = {
 			{ range: [100, 1000], opacity: [0.9, 1], easing: 'linear' }
 		]
 	},
+	// Snow density in kg/m³: fresh, airy snow is pale, settled snow deepens
+	// through blue, and dense firn/ice darkens towards indigo. Zero density
+	// means there is no snow to show, so the scale starts transparent.
+	snow_density: {
+		unit: 'kg/m³',
+		breakpoints: [0, 20, 40, 60, 80, 100, 150, 200, 250, 300, 350, 400, 500, 600, 700, 800, 900],
+		colorSegments: [
+			{ range: [0, 50], colors: ['#f8fbff', '#dbeafe'] },
+			{ range: [50, 150], colors: ['#dbeafe', '#93c5fd'] },
+			{ range: [150, 250], colors: ['#93c5fd', '#60a5fa'] },
+			{ range: [250, 350], colors: ['#60a5fa', '#3b82f6'] },
+			{ range: [350, 500], colors: ['#3b82f6', '#1d4ed8'] },
+			{ range: [500, 700], colors: ['#1d4ed8', '#312e81'] },
+			{ range: [700, 900], colors: ['#312e81', '#1e1b4b'] }
+		],
+		opacitySegments: [
+			{ range: [0, 20], opacity: [0, 0.5], easing: 'linear' },
+			{ range: [20, 900], opacity: [0.5, 1], easing: 'linear' }
+		]
+	},
 	snow_depth: {
 		unit: 'm',
 		breakpoints: [0, 0.01, 0.05, 0.1, 0.2, 0.5, 1, 1.5, 2, 3, 4, 5],
