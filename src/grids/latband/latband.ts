@@ -94,8 +94,10 @@ const NEAR_SPACINGS = 1.05;
 const MERCATOR_LAT = 85.0511287798066;
 // the mean centre spacing in pixels from which a tile fills polygons
 const RASTER_MIN_CELL_PX = 0.75;
-// a pixel of a tile that no fill has reached
-const UNKNOWN_CELL = -2;
+// a pixel no cell has claimed (see nearestCells)
+const UNCLAIMED = -2;
+// the mean centre spacing in pixels from which a tile interpolates between cells
+const INTERPOLATE_MIN_CELL_PX = 1.5;
 
 export const parseLatBand = (buffer: ArrayBufferLike): LatBandIndex => {
 	if (buffer.byteLength < HEADER_BYTES) throw new Error('LATBAND1 index is truncated');
@@ -937,7 +939,10 @@ export class LatBandGrid implements GridInterface {
 			north,
 			east: east <= west ? east + 360 : east
 		};
-		if (method !== 'nearest') {
+		// Cells of a pixel or two show no interpolation: every method takes the
+		// nearest cell there, which costs the same whatever their size, where
+		// filling polygons that small costs most.
+		if (method !== 'nearest' && cellPx >= INTERPOLATE_MIN_CELL_PX) {
 			this.rasterise(values, raster, out, method !== 'linear');
 			for (let i = 0; i < tileSize; i++) {
 				for (let j = 0; j < tileSize; j++) {
@@ -950,12 +955,31 @@ export class LatBandGrid implements GridInterface {
 			return out;
 		}
 
-		const cells = new Int32Array(tileSize * tileSize).fill(UNKNOWN_CELL);
-		this.rasteriseNearest(raster, cells);
+		const cells = this.nearestCells(raster);
+		const { bands, firstBand } = this.index;
+		const bandReach = Math.ceil(this.acceptRadius / this.bandHeight);
 		for (let i = 0; i < tileSize; i++) {
+			// A pixel no cell has claimed is searched for, unless it lies beside a
+			// limited-area grid, further out than a cell is accepted from: beyond
+			// its bands, or beyond the columns the band of its row stores.
+			const b = Math.floor((latR[i] + Math.PI / 2) / this.bandHeight) - firstBand;
+			const beyondBands = b < -bandReach || b >= bands.length + bandReach;
+			const band = bands[Math.min(bands.length - 1, Math.max(0, b))];
+			const scale = band.columns / (2 * Math.PI);
+			const columnReach = Math.ceil((this.acceptRadius / cos[i]) * scale) + 2;
 			for (let j = 0; j < tileSize; j++) {
 				const pixel = i * tileSize + j;
-				const cell = cells[pixel] === UNKNOWN_CELL ? cellAt(i, j) : cells[pixel];
+				let cell = cells[pixel];
+				if (cell === UNCLAIMED) {
+					if (beyondBands) continue;
+					const column = Math.floor((lonR[j] + Math.PI) * scale);
+					const local =
+						(((column - band.startColumn) % band.columns) + band.columns) % band.columns;
+					if (local >= band.storedColumns + columnReach && local < band.columns - columnReach) {
+						continue;
+					}
+					cell = cellAt(i, j);
+				}
 				if (cell >= 0) out[pixel] = values[cell - this.nxStart];
 			}
 		}
@@ -1013,89 +1037,64 @@ export class LatBandGrid implements GridInterface {
 	}
 
 	/**
-	 * The cell of every pixel a polygon covers, filled polygon by polygon into
-	 * `cells` (left as it is elsewhere). The cells of a polygon that was merged
-	 * lie on one circle with no other centre inside it, so the centre nearest to
-	 * a point of the polygon is one of its own corners: the closest of them, in
-	 * pixel space like the fills. An unmerged triangle makes no such promise
-	 * (the outline of a limited-area grid, a pentagon that did not merge) and
-	 * its pixels are left to the search.
+	 * The cell nearest every pixel of a raster, UNCLAIMED where none is within
+	 * the reach of a lookup's first pass. Every cell in and around the raster
+	 * claims the pixels within that radius of its centre, and a pixel keeps the
+	 * closest claim, in pixel space like the fills (the map is conformal, so
+	 * the closest there is the closest on the sphere). The work is a few visits
+	 * per pixel whatever the size of the cells, where a search per pixel costs
+	 * ten times that. Nearly every pixel inside the grid is claimed; the rest,
+	 * and the rim of a limited-area grid, are left to the search.
 	 */
-	private rasteriseNearest(raster: Raster, cells: Int32Array): void {
-		const { polygons, centres, mercator } = this.triangulation;
+	private nearestCells(raster: Raster): Int32Array {
+		const { mercator } = this.triangulation;
+		const { directory, ids } = this.index;
 		const { width, height, worldPx, originX, originY } = raster;
-		const xs = new Float64Array(POLYGON_CORNERS);
-		const ys = new Float64Array(POLYGON_CORNERS);
-		this.forEachPolygonRange(raster.south, raster.west, raster.north, raster.east, (first, end) => {
-			for (let p = first; p < end; p++) {
-				const ring = POLYGON_CORNERS * p;
-				if (polygons[ring + 3] === NO_CELL) continue;
-				const cy = centres[2 * p + 1] * worldPx - originY;
-				// the copy of the centre nearest the raster, the corners next to it
-				let cx = centres[2 * p] * worldPx - originX;
-				cx -= Math.round((cx - width / 2) / worldPx) * worldPx;
-				let corners = 0;
-				let minX = cx;
-				let maxX = cx;
-				let minY = cy;
-				let maxY = cy;
-				for (; corners < POLYGON_CORNERS && polygons[ring + corners] !== NO_CELL; corners++) {
-					const cell = polygons[ring + corners];
-					let px = mercator[2 * cell] * worldPx - originX;
-					px -= Math.round((px - cx) / worldPx) * worldPx;
-					const py = mercator[2 * cell + 1] * worldPx - originY;
-					xs[corners] = px;
-					ys[corners] = py;
-					if (px < minX) minX = px;
-					if (px > maxX) maxX = px;
-					if (py < minY) minY = py;
-					if (py > maxY) maxY = py;
-				}
-				if (maxY < 0 || minY > height) continue;
-				// a polygon across the antimeridian also shows on the far side of a
-				// zoom-0 tile
-				for (let shift = -worldPx; shift <= worldPx; shift += worldPx) {
-					if (maxX + shift < 0 || minX + shift > width) continue;
-					for (let k = 0; k < corners; k++) {
-						const n = k + 1 === corners ? 0 : k + 1;
-						const ax = xs[k];
-						const ay = ys[k];
-						const bx = xs[n];
-						const by = ys[n];
-						const d = (ay - by) * (cx - bx) + (bx - ax) * (cy - by);
-						if (d === 0) continue;
-						const inv = 1 / d;
-						const x0 = Math.max(0, Math.floor(Math.min(cx, ax, bx) + shift));
-						const x1 = Math.min(width - 1, Math.ceil(Math.max(cx, ax, bx) + shift));
-						const y0 = Math.max(0, Math.floor(Math.min(cy, ay, by)));
-						const y1 = Math.min(height - 1, Math.ceil(Math.max(cy, ay, by)));
+		const cells = new Int32Array(width * height).fill(UNCLAIMED);
+		const nearest = new Float32Array(width * height).fill(Infinity);
+		// the radius in pixels at the equator; the map stretches it by 1 / cos(lat)
+		const reach = (this.nearRadius * worldPx) / (2 * Math.PI);
+		const margin = radiansToDegrees(this.nearRadius);
+		const poleward = Math.max(Math.abs(raster.south), Math.abs(raster.north)) + margin;
+		const marginLon = poleward >= 90 ? 360 : margin / Math.cos(degreesToRadians(poleward));
+		this.forEachBucketRun(
+			raster.south - margin,
+			raster.west - marginLon,
+			raster.north + margin,
+			raster.east + marginLon,
+			(first, end) => {
+				for (let record = directory[first]; record < directory[end]; record++) {
+					const cell = ids[4 * record + 3];
+					const my = mercator[2 * cell + 1];
+					const cy = my * worldPx - originY;
+					const radius = reach * Math.cosh(Math.PI * (1 - 2 * my));
+					if (cy + radius < 0 || cy - radius > height) continue;
+					const y0 = Math.max(0, Math.ceil(cy - radius - 0.5));
+					const y1 = Math.min(height - 1, Math.floor(cy + radius - 0.5));
+					const radius2 = radius * radius;
+					// the copies of the cell across the antimeridian reach a tile of the whole world
+					const base = mercator[2 * cell] * worldPx - originX;
+					for (let cx = base - worldPx; cx <= base + worldPx; cx += worldPx) {
+						if (cx + radius < 0 || cx - radius > width) continue;
+						const x0 = Math.max(0, Math.ceil(cx - radius - 0.5));
+						const x1 = Math.min(width - 1, Math.floor(cx + radius - 0.5));
 						for (let py = y0; py <= y1; py++) {
-							const sy = py + 0.5;
+							const dy = py + 0.5 - cy;
 							const row = py * width;
 							for (let px = x0; px <= x1; px++) {
-								const sx = px + 0.5 - shift;
-								// inside this triangle of the fan
-								const l0 = ((ay - by) * (sx - bx) + (bx - ax) * (sy - by)) * inv;
-								const l1 = ((by - cy) * (sx - bx) + (cx - bx) * (sy - by)) * inv;
-								if (l0 < 0 || l1 < 0 || 1 - l0 - l1 < 0) continue;
-								let nearest = 0;
-								let least = Infinity;
-								for (let c = 0; c < corners; c++) {
-									const dx = sx - xs[c];
-									const dy = sy - ys[c];
-									const distance = dx * dx + dy * dy;
-									if (distance < least) {
-										least = distance;
-										nearest = c;
-									}
+								const dx = px + 0.5 - cx;
+								const distance = dx * dx + dy * dy;
+								if (distance <= radius2 && distance < nearest[row + px]) {
+									nearest[row + px] = distance;
+									cells[row + px] = cell;
 								}
-								cells[row + px] = polygons[ring + nearest];
 							}
 						}
 					}
 				}
 			}
-		});
+		);
+		return cells;
 	}
 
 	/**

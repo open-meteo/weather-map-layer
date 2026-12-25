@@ -345,6 +345,45 @@ describe('LatBandGrid', () => {
 		expect(covered).toBeGreaterThan(1000);
 	});
 
+	test('renderTile: every method shows the nearest cell while a cell spans a pixel or so', () => {
+		const grid = new LatBandGrid(latticeData, latticeFile);
+		const size = 64;
+		// the zoom whose tile around the grid holds cells of 0.75 to 1.5 pixels
+		const cellPx = (z: number): number => {
+			const y = Math.floor(lat2tile(45, z));
+			const edge = Math.min(Math.abs(tile2lat(y, z)), Math.abs(tile2lat(y + 1, z)));
+			return (grid.spacing * 2 ** z * size) / (2 * Math.PI) / Math.cos((edge * Math.PI) / 180);
+		};
+		const z = [1, 2, 3, 4, 5, 6, 7].find((zoom) => cellPx(zoom) >= 0.75 && cellPx(zoom) < 1.5);
+		expect(z).toBeDefined();
+		if (z === undefined) return;
+		const x = Math.floor(lon2tile(7.5, z));
+		const y = Math.floor(lat2tile(45, z));
+		const nearest = grid.renderTile(linearField, x, y, z, size, 'nearest');
+		let onGrid = 0;
+		let other = 0;
+		for (let i = 0; i < size; i++) {
+			const lat = tile2lat(y + (i + 0.5) / size, z);
+			for (let j = 0; j < size; j++) {
+				const cell = grid.findCell(lat, tile2lon(x + (j + 0.5) / size, z));
+				if (cell < 0) {
+					expect(nearest[i * size + j]).toBeNaN();
+					continue;
+				}
+				onGrid++;
+				expect(nearest[i * size + j]).not.toBeNaN();
+				if (nearest[i * size + j] !== linearField[cell]) other++;
+			}
+		}
+		// the grid covers part of the tile, so its rim is in it
+		expect(onGrid).toBeGreaterThan(20);
+		expect(onGrid).toBeLessThan(size * size);
+		// halfway between two centres of this regular lattice either one is nearest
+		expect(other).toBeLessThan(0.05 * onGrid);
+		expect(grid.renderTile(linearField, x, y, z, size, 'linear')).toEqual(nearest);
+		expect(grid.renderTile(linearField, x, y, z, size, 'cubic')).toEqual(nearest);
+	});
+
 	test('forEachPoint visits every cell once and honours bounds', () => {
 		const grid = new LatBandGrid(latticeData, latticeFile);
 		const seen = new Set<number>();
