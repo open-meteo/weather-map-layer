@@ -8,9 +8,9 @@
  *   shape). Their outline is traced as four smooth polynomial arches —
  *   north/south and east/west, since a reprojected grid curves on every side
  *   (see `traceFootprint`).
- * - Native ICON sub-domains: the outline of their cells, known only once the
- *   grid's centres file is loaded, which a border drawn beside the map cannot
- *   wait for (see `traceNativeFootprint`).
+ * - Native ICON sub-domains: the outline of their cells with data, known only
+ *   once the grid's centres file and a data file are loaded, which a border
+ *   drawn beside the map cannot wait for (see `traceNativeFootprint`).
  * - Projected grids listed in `PROJECTED_FOOTPRINT_DOMAINS` (e.g. RRFS North
  *   America, whose rotated grid box reaches around the pole while the data is
  *   masked to the compute domain). These are traced in their own projected space,
@@ -507,15 +507,20 @@ const traceProjectedFootprint = (
 };
 
 /**
- * Footprint of a native ICON grid. Its cells have no index space to walk, so
- * the grid is marked on a lattice twice as fine as the cells: a node belongs
- * to it within NATIVE_CELL_REACH of a cell centre, which is where the
- * outermost triangles end. The limited-area grids are cut out of a rotated
- * box, so the marked region is traced like a reprojected regular grid's, as
- * four smooth arches that leave the sawtooth of the outermost cells out. No
- * data is read: the cells themselves are the footprint.
+ * Footprint of a native ICON grid's data. Its cells have no index space to
+ * walk, so the grid is marked on a lattice twice as fine as the cells: a node
+ * belongs to it within NATIVE_CELL_REACH of a cell centre, which is where the
+ * outermost triangles end, and only where that cell has a value. A model run
+ * as a nest leaves the cells of its lateral boundary zone empty (ICON-D2: the
+ * first 3% of the cells, a rim some fifteen cells deep), so its data ends
+ * well inside its grid. The limited-area grids are cut out of a rotated box,
+ * so the marked region is traced like a reprojected regular grid's, as four
+ * smooth arches that leave the sawtooth of the outermost cells out.
  */
-const traceNativeFootprint = async (domain: Domain): Promise<Pt[] | undefined> => {
+const traceNativeFootprint = async (
+	domain: Domain,
+	values: Float32Array
+): Promise<Pt[] | undefined> => {
 	await GridFactory.preload(domain.grid);
 	const grid = GridFactory.create(domain.grid, null) as LatBandGrid;
 	const [west, south, east, north] = grid.getBounds();
@@ -530,7 +535,7 @@ const traceNativeFootprint = async (domain: Domain): Promise<Pt[] | undefined> =
 		for (let i = 0; i < nx; i++) {
 			const lon = ((west + i * step) * Math.PI) / 180;
 			const cell = grid.findCell(south + j * step, west + i * step);
-			if (cell < 0) continue;
+			if (cell < 0 || Number.isNaN(values[cell])) continue;
 			const cellLon = (mercator[2 * cell] * 2 - 1) * Math.PI;
 			const cellLat = Math.atan(Math.sinh(Math.PI * (1 - 2 * mercator[2 * cell + 1])));
 			const distance = Math.acos(
@@ -564,13 +569,29 @@ const main = async () => {
 
 	const footprints: Record<string, Pt[]> = {};
 	for (const domain of subDomains('latband')) {
-		const ring = await traceNativeFootprint(domain);
-		if (!ring) {
-			console.warn(`! ${domain.value}: could not trace footprint`);
+		const url = await omUrlForLatest(domain.value);
+		if (!url) {
+			console.warn(`! ${domain.value}: no latest.json — skipped`);
 			continue;
 		}
-		footprints[domain.value] = ring;
-		console.log(`✓ ${domain.value}: native cells → ${ring.length} points`);
+		const reader = new WeatherMapLayerFileReader({ useSAB: false });
+		try {
+			const { values } = await reader.readVariable(url, 'temperature_2m', null);
+			if (!values) throw new Error('no values');
+			const ring = await traceNativeFootprint(domain, values);
+			if (!ring) {
+				console.warn(`! ${domain.value}: could not trace footprint`);
+				continue;
+			}
+			let nan = 0;
+			for (let i = 0; i < values.length; i++) if (Number.isNaN(values[i])) nan++;
+			footprints[domain.value] = ring;
+			console.log(
+				`✓ ${domain.value}: ${((nan / values.length) * 100).toFixed(1)}% of the cells empty → ${ring.length} points`
+			);
+		} catch (e) {
+			console.warn(`! ${domain.value}: ${(e as Error).message}`);
+		}
 	}
 	for (const domain of [...subDomains('regular'), ...projectedDomains]) {
 		const url = await omUrlForLatest(domain.value);
