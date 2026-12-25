@@ -10,6 +10,7 @@ import { type Samplers, createSamplers } from './utils/samplers';
 
 import { type SeamlessLayerFilter, isSeamlessDomain, selectSeamlessLayers } from './domain-helpers';
 import { GridFactory } from './grids';
+import type { LatBandGrid } from './grids/latband/latband';
 import { WeatherMapLayerFileReader } from './om-file-reader';
 
 import type {
@@ -82,9 +83,10 @@ export const clearBackends = (): void => {
 };
 
 export const getRanges = (gridData: GridData, bounds: Bounds | undefined): DimensionRange[] => {
-	// Native ICON cell orders have no contiguous range for a lat/lon box, so the
-	// whole cell array is always read (see LatBandGrid.getCoveringRanges). This
-	// synchronous path cannot await the grid's geometry, so answer here.
+	// Native ICON cell orders have no contiguous range for a lat/lon box: the
+	// range is the whole cell array, of which a read with bounds only fetches
+	// the runs they need (see coveringRuns). This synchronous path cannot await
+	// the grid's geometry, so answer here.
 	if (gridData.type === 'latband') {
 		return [
 			{ start: 0, end: gridData.ny },
@@ -107,6 +109,18 @@ export const getRanges = (gridData: GridData, bounds: Bounds | undefined): Dimen
 			{ start: 0, end: gridData.nx }
 		];
 	}
+};
+
+/**
+ * The runs of cells a native ICON grid needs for `bounds`, read instead of
+ * its whole cell array (see `getRanges`). They follow from the grid's cell
+ * centres, which is why they are resolved here, where a read can wait for
+ * that file, and not with the ranges.
+ */
+const coveringRuns = async (gridData: GridData, bounds: Bounds): Promise<DimensionRange[]> => {
+	await GridFactory.preload(gridData);
+	const grid = GridFactory.create(gridData, null) as LatBandGrid;
+	return grid.getCoveringRuns(bounds[1], bounds[0], bounds[3], bounds[2]);
 };
 
 /** One concrete domain a request reads: the file URL it lives at and the state it is cached under. */
@@ -223,12 +237,21 @@ export const ensureData = async (
 				// A rule turning accumulations into rates divides by the file's time
 				// step, which neither the reader nor the protocol can know: the host
 				// sets it on the om URL (`delta_time_hours`) from the run's valid times
+				const { domain, bounds, deltaTimeHours } = state.dataOptions;
+				// Only a native ICON grid waits here (for its cell centres): every
+				// other read starts in the same tick as before
+				const runs =
+					domain.grid.type === 'latband' && bounds
+						? await coveringRuns(domain.grid, bounds)
+						: undefined;
+				// Every subscriber may have left while the grid was loading
+				if (entry.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
 				const data = await omFileReader.readVariable(
 					state.omFileUrl,
 					state.dataOptions.variable,
 					state.ranges,
 					entry.controller.signal,
-					{ deltaTimeHours: state.dataOptions.deltaTimeHours, domain: state.dataOptions.domain }
+					{ deltaTimeHours, domain, runs }
 				);
 
 				if (postReadCallback) {

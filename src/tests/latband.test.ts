@@ -17,11 +17,23 @@ import {
 import type { GridLoadProgress } from '../grids/latband/geometry';
 import { LatBandGrid, parseLatBand } from '../grids/latband/latband';
 import { NO_CELL, POLYGON_CORNERS, buildCellNeighbours } from '../grids/latband/triangulation';
+import type { WeatherMapLayerFileReader } from '../om-file-reader';
+import { ensureData, getOrCreateState } from '../om-protocol-state';
 import { lat2tile, lon2tile, tile2lat, tile2lon } from '../utils/math';
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, test, vi } from 'vitest';
 
-import type { LatBandGridData } from '../types';
+import type { Domain, GridData, LatBandGridData } from '../types';
+
+const latticeRegular: GridData = {
+	type: 'regular',
+	nx: 36,
+	ny: 18,
+	latMin: -90,
+	lonMin: -180,
+	dx: 10,
+	dy: 10
+};
 
 const D2R = Math.PI / 180;
 
@@ -823,6 +835,113 @@ describe('lattice for the particles', () => {
 		const field = lattice.field(new Float32Array(globalPoints.length).fill(1));
 		const onGrid = field.filter((value) => value === 1).length;
 		expect(onGrid).toBeGreaterThan(0.9 * field.length);
+	});
+});
+
+describe('covering runs', () => {
+	// The tiling numbers its cells row by row, close together like ICON's
+	const honeycomb = new LatBandGrid(
+		{ type: 'latband', nx: honeycombPoints.length, ny: 1, geometry: 'test://honeycomb' },
+		honeycombFile
+	);
+	const grid = new LatBandGrid(globalData, globalFile);
+	type Box = [west: number, south: number, east: number, north: number];
+	const runsOf = (of: LatBandGrid, box: Box, block: number) =>
+		of.getCoveringRuns(box[1], box[0], box[3], box[2], block);
+	const covered = (runs: Array<{ start: number; end: number }>, cell: number) =>
+		runs.some((run) => cell >= run.start && cell < run.end);
+
+	test('hold every cell of the box, in whole blocks, in order', () => {
+		const box: Box = [1.5, 1.2, 2.2, 1.6];
+		const runs = runsOf(honeycomb, box, 16);
+		let inside = 0;
+		honeycombPoints.forEach(([lat, lon], cell) => {
+			if (lat >= box[1] && lat <= box[3] && lon >= box[0] && lon <= box[2]) {
+				inside++;
+				expect(covered(runs, cell)).toBe(true);
+			}
+		});
+		expect(inside).toBeGreaterThan(10);
+		runs.forEach((run, i) => {
+			expect(run.start % 16).toBe(0);
+			expect(run.end % 16 === 0 || run.end === honeycombPoints.length).toBe(true);
+			// joined where less than a block lies between them
+			if (i > 0) expect(run.start - runs[i - 1].end).toBeGreaterThan(16);
+		});
+		// a few rows of the tiling, with the margin around the box
+		const cells = runs.reduce((sum, run) => sum + run.end - run.start, 0);
+		expect(cells).toBeLessThan(honeycombPoints.length / 2);
+	});
+
+	test('follow a box across the antimeridian, given with its west past its east', () => {
+		const runs = runsOf(grid, [170, -10, -170, 10], 16);
+		let inside = 0;
+		globalPoints.forEach(([lat, lon], cell) => {
+			if (lat >= -10 && lat <= 10 && (lon >= 170 || lon <= -170)) {
+				inside++;
+				expect(covered(runs, cell)).toBe(true);
+			}
+		});
+		expect(inside).toBeGreaterThan(10);
+	});
+
+	test('are the one run of all cells for a box needing most of them', () => {
+		expect(runsOf(honeycomb, [-1, -1, 8, 5], 16)).toEqual([
+			{ start: 0, end: honeycombPoints.length }
+		]);
+	});
+
+	test('reach the read of a state with bounds, and only of a native grid', async () => {
+		registerGeometry(globalData.geometry, {
+			buffer: globalFile,
+			triangulation: LatBandGrid.triangulate(globalFile)
+		});
+		const reads: Array<{ runs?: unknown }> = [];
+		const reader = {
+			readVariable: async (...args: unknown[]) => {
+				reads.push(args[4] as { runs?: unknown });
+				return { values: new Float32Array(1), directions: undefined };
+			}
+		} as unknown as WeatherMapLayerFileReader;
+		const stateOf = (grid: GridData, bounds?: [number, number, number, number]) =>
+			getOrCreateState(
+				new Map(),
+				'key',
+				{ domain: { value: 'test', grid } as Domain, variable: 'temperature_2m', bounds },
+				'https://example.com/test.om'
+			);
+		await ensureData(stateOf(globalData, [-20, 10, 25, 40]), reader, undefined);
+		await ensureData(stateOf(globalData), reader, undefined);
+		await ensureData(stateOf(latticeRegular, [-20, 10, 25, 40]), reader, undefined);
+		expect(reads[0].runs).toEqual(grid.getCoveringRuns(10, -20, 40, 25));
+		expect(reads[1].runs).toBeUndefined();
+		expect(reads[2].runs).toBeUndefined();
+	});
+
+	test('a read given up while the grid loads does not open the file', async () => {
+		const reads: unknown[] = [];
+		const reader = {
+			readVariable: async (...args: unknown[]) => {
+				reads.push(args);
+				return { values: new Float32Array(1), directions: undefined };
+			}
+		} as unknown as WeatherMapLayerFileReader;
+		const state = getOrCreateState(
+			new Map(),
+			'key',
+			{
+				domain: { value: 'test', grid: globalData } as Domain,
+				variable: 'temperature_2m',
+				bounds: [-20, 10, 25, 40]
+			},
+			'https://example.com/test.om'
+		);
+		const controller = new AbortController();
+		const read = ensureData(state, reader, undefined, controller.signal);
+		controller.abort();
+		await expect(read).rejects.toThrow(/abort/i);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		expect(reads).toHaveLength(0);
 	});
 });
 
