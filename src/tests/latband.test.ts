@@ -1,4 +1,4 @@
-import { LatBandLattice, latbandLattice } from '../gpu/latband-lattice';
+import { LatBandLattice, latbandLattice, latticeStep } from '../gpu/latband-lattice';
 import { latbandRanges } from '../gpu/latband-mesh';
 import { GridFactory } from '../grids/factory';
 import {
@@ -891,6 +891,25 @@ describe('lattice for the particles', () => {
 		const field = lattice.field(new Float32Array(globalPoints.length).fill(1));
 		const onGrid = field.filter((value) => value === 1).length;
 		expect(onGrid).toBeGreaterThan(0.9 * field.length);
+	});
+
+	test('is as fine as the cells up to a node budget, one lattice per spacing', async () => {
+		const grid = new LatBandGrid(globalData, globalFile);
+		const spacing = (grid.spacing * 180) / Math.PI;
+		expect(latticeStep(grid)).toBeCloseTo(spacing, 9);
+		const fine = await latbandLattice(grid);
+		// a budget the cells do not fill changes nothing
+		expect(latticeStep(grid, 1e9)).toBe(latticeStep(grid));
+		expect(await latbandLattice(grid, 1e9)).toBe(fine);
+
+		expect(latticeStep(grid, 1000)).toBeGreaterThan(spacing);
+		const coarse = await latbandLattice(grid, 1000);
+		expect(coarse).not.toBe(fine);
+		expect(latbandLattice(grid, 1000)).toBe(coarse);
+		const g = coarse.gridUniforms;
+		// the row on the second pole is the one beyond the budget
+		expect(g.nx * (g.ny - 1)).toBeLessThanOrEqual(1000);
+		expect(g.nx * g.ny).toBeGreaterThan(900);
 	});
 });
 

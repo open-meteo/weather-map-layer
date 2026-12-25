@@ -51,7 +51,7 @@ import { loadOmUrl } from './data';
 import { downsampleRegular, downsampleVectorGrid } from './downsample';
 import { computeGridUniforms } from './grid-uniforms';
 import type { GpuGridUniforms } from './grid-uniforms';
-import { LatBandLattice, latbandLattice } from './latband-lattice';
+import { LatBandLattice, latbandLattice, latticeStep } from './latband-lattice';
 import { latbandRanges } from './latband-mesh';
 import type { LatBandMeshDraw } from './latband-mesh';
 import { ParticleSystem, ZOOM_SPEED_FROM } from './particles';
@@ -88,6 +88,20 @@ import type {
 // methods draw their cubic patch. Below it the patch is smaller than the
 // pixels that would show it, and linear costs a third of the lookups.
 const MESH_SMOOTH_MIN_CELL_PX = 2;
+
+// A native ICON grid's mesh draws every polygon in view, 18 vertices each
+// pulled from textures: zoomed out to a whole grid that is millions of
+// vertices in every frame, more than a phone can carry. Such a view draws
+// the field from a lattice of the grid instead (latband-lattice.ts), as a
+// regular grid, which costs a few lookups per pixel at any zoom. The lattice
+// gets this many nodes at most: as fine as the cells for the limited-area
+// grids, four fifths as fine for the global one, whose field on it is then
+// as large as its cell array.
+const DRAW_LATTICE_MAX_NODES = 3_000_000;
+// The node spacing in screen pixels up to which the lattice draws. Up to
+// here the two pictures hardly differ, and beyond it a phone's screen holds
+// about half a million vertices of the mesh.
+const DRAW_LATTICE_MAX_STEP_PX = 2.5;
 
 export interface WeatherGpuLayerOptions {
 	id?: string;
@@ -133,7 +147,10 @@ interface PlainFrame extends RenderStyle {
 	/** Wind directions of the data, for the particle pass's u/v derivation. */
 	directions?: Float32Array;
 	gridUniforms: GpuGridUniforms;
-	/** A native ICON grid, drawn as its mesh (gridKind 'latband'). */
+	/**
+	 * A native ICON grid (gridKind 'latband'), drawn as its mesh, or zoomed out
+	 * from its lattice (latbandDrawLattice).
+	 */
 	latband?: LatBandGrid;
 	/** Identity of the grid geometry; temporal blending requires equal signatures. */
 	gridSignature: string;
@@ -331,7 +348,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	/** Offscreen target of a composite drawn layer by layer (native ICON meshes). */
 	private layerwise: CompositeTarget | undefined;
 	/** Native ICON grids whose particle lattice this layer repaints for once built. */
-	private latticeWaits = new WeakSet<LatBandGrid>();
+	private latticeWaits = new WeakSet<Promise<LatBandLattice>>();
 	/** Last particle-update timestamp; 0 restarts the step clock. */
 	private particleLastTime = 0;
 	/** Resumes the particle animation, which pauses while the page has no focus. */
@@ -690,7 +707,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		// mobile main thread with one multi-MB texImage2D.
 		if (this.renderer) {
 			const g = gridUniforms;
-			await this.renderer.warmValueTexture(values, g.nx, g.ny, frame.stateKey);
+			await this.warmRasterTexture(latband, values, g, frame.stateKey);
 			if (sequence !== this.loadSequence) return null;
 			if (directions && this.particlesReadDirections(g)) {
 				await this.renderer.warmValueTexture(directions, g.nx, g.ny);
@@ -701,7 +718,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				if (sequence !== this.loadSequence) return null;
 			}
 			if (from) {
-				await this.renderer.warmValueTexture(from.values, g.nx, g.ny);
+				await this.warmRasterTexture(latband, from.values, g);
 				if (sequence !== this.loadSequence) return null;
 			}
 		}
@@ -1342,6 +1359,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		still: boolean
 	): void {
 		const renderer = this.renderer!;
+		const lattice = frame.latband && this.latbandDrawLattice(frame.latband);
 
 		let mix = 1;
 		let prevTexture: WebGLTexture | undefined;
@@ -1349,8 +1367,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			mix = this.blendMix();
 			const held = this.heldMix !== undefined;
 			if (mix < 1) {
-				const prev = this.previous.gridUniforms;
-				prevTexture = renderer.getValueTexture(this.previous.values, prev.nx, prev.ny);
+				prevTexture = this.rasterTexture(lattice, this.previous.values, this.previous.gridUniforms);
 				if (!held) this.map!.triggerRepaint(); // keep animating the blend
 			} else if (!held) {
 				this.previous = undefined;
@@ -1376,13 +1393,14 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 
 		if (this.drawRaster || contours) {
 			const g = frame.gridUniforms;
+			const mesh = lattice ? undefined : frame.latband;
 			renderer.draw({
 				projection,
 				layers: [
 					{
-						gridUniforms: g,
-						valuesTexture: renderer.getValueTexture(frame.values, g.nx, g.ny, frame.stateKey),
-						mesh: frame.latband && this.latbandMeshDraw(frame.latband, frame.interpolation)
+						gridUniforms: lattice?.gridUniforms ?? g,
+						valuesTexture: this.rasterTexture(lattice, frame.values, g, frame.stateKey),
+						mesh: mesh && this.latbandMeshDraw(mesh, frame.interpolation)
 					}
 				],
 				interpolation: frame.interpolation,
@@ -1393,9 +1411,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				opacity: this.drawRaster ? opacity : 0,
 				clipBounds: frame.clipBounds,
 				clipMask,
-				worldOffsets: frame.latband
-					? this.meshWorldOffsets(projection)
-					: this.worldOffsets(projection),
+				worldOffsets: mesh ? this.meshWorldOffsets(projection) : this.worldOffsets(projection),
 				contours
 			});
 		}
@@ -1634,10 +1650,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	): ParticleFieldLayer | undefined {
 		const lattice = latbandLattice(grid);
 		if (!(lattice instanceof LatBandLattice)) {
-			if (!this.latticeWaits.has(grid)) {
-				this.latticeWaits.add(grid);
-				void lattice.then(() => this.map?.triggerRepaint());
-			}
+			this.repaintOnceBuilt(lattice);
 			return undefined;
 		}
 		const g = lattice.gridUniforms;
@@ -1746,11 +1759,12 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (reveal <= 0.001) continue;
 			const data = entry.data;
 			const g = data.gridUniforms;
+			const lattice = data.latband && this.latbandDrawLattice(data.latband);
 			const prev = mix < 1 ? this.seamlessPrevValues(frame, layerDef.domainValue) : undefined;
 			drawLayers.push({
-				gridUniforms: g,
-				valuesTexture: renderer.getValueTexture(data.values, g.nx, g.ny, data.stateKey),
-				prevTexture: prev ? renderer.getValueTexture(prev.values, prev.nx, prev.ny) : undefined,
+				gridUniforms: lattice?.gridUniforms ?? g,
+				valuesTexture: this.rasterTexture(lattice, data.values, g, data.stateKey),
+				prevTexture: prev ? this.rasterTexture(lattice, prev.values, prev) : undefined,
 				reveal: isBase ? undefined : reveal
 			});
 			drawnData.push(data);
@@ -1891,13 +1905,15 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				const coarsest = i === drawLayers.length - 1;
 				if (!this.drawRaster && !contours && coarsest) continue;
 				if (!coarsest) this.layerwise.replaceBy(layer.reveal ?? 1);
+				// a native grid zoomed out draws from its lattice (latbandDrawLattice)
+				const mesh = layer.gridUniforms.gridKind === 'latband' ? data.latband : undefined;
 				renderer.draw({
 					projection,
 					layers: [
 						{
-							gridUniforms: g,
+							gridUniforms: layer.gridUniforms,
 							valuesTexture: layer.valuesTexture,
-							mesh: data.latband && this.latbandMeshDraw(data.latband, frame.interpolation)
+							mesh: mesh && this.latbandMeshDraw(mesh, frame.interpolation)
 						}
 					],
 					interpolation: frame.interpolation,
@@ -1908,9 +1924,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 					opacity: this.drawRaster ? opacity : 0,
 					clipBounds: frame.clipBounds,
 					clipMask,
-					worldOffsets: data.latband
-						? this.meshWorldOffsets(projection)
-						: this.worldOffsets(projection),
+					worldOffsets: mesh ? this.meshWorldOffsets(projection) : this.worldOffsets(projection),
 					contours
 				});
 			}
@@ -2325,7 +2339,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			// Stream the texture upload in chunks before the entry becomes drawable.
 			if (this.renderer) {
 				const g = data.gridUniforms;
-				await this.renderer.warmValueTexture(data.values, g.nx, g.ny, data.stateKey);
+				await this.warmRasterTexture(data.latband, data.values, g, data.stateKey);
 				const directions = data.data.directions;
 				if (directions && this.particlesReadDirections(g)) {
 					await this.renderer.warmValueTexture(directions, g.nx, g.ny);
@@ -2334,7 +2348,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 					await this.warmLatbandParticleField(data.latband, data.values, directions);
 				}
 				if (fromData) {
-					await this.renderer.warmValueTexture(fromData.values, g.nx, g.ny, fromData.stateKey);
+					await this.warmRasterTexture(data.latband, fromData.values, g, fromData.stateKey);
 				}
 			}
 			if (this.seamless !== frame && this.pendingSeamless !== frame) return;
@@ -2344,6 +2358,75 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			data ? { status: 'loaded', data, from: fromData ?? undefined } : { status: 'skipped' }
 		);
 		this.map?.triggerRepaint();
+	}
+
+	/** Whether a native ICON grid draws from its lattice at the current zoom. */
+	private latticeDraws(grid: LatBandGrid): boolean {
+		const map = this.map;
+		if (!map) return false;
+		// the node spacing in screen pixels, at the middle of the view
+		const worldPx = 512 * 2 ** map.getZoom();
+		const cosLat = Math.cos((map.getCenter().lat * Math.PI) / 180);
+		const stepPx =
+			((latticeStep(grid, DRAW_LATTICE_MAX_NODES) / 360) * worldPx) / Math.max(cosLat, 1e-6);
+		return stepPx <= DRAW_LATTICE_MAX_STEP_PX;
+	}
+
+	/**
+	 * The lattice a native ICON grid draws from, as a regular grid, where the
+	 * view is zoomed out too far for its mesh (DRAW_LATTICE_MAX_STEP_PX).
+	 * Undefined where the mesh draws, which is also while the lattice is being
+	 * built: the layer repaints once it is there.
+	 */
+	private latbandDrawLattice(grid: LatBandGrid): LatBandLattice | undefined {
+		if (!this.latticeDraws(grid)) return undefined;
+		const lattice = latbandLattice(grid, DRAW_LATTICE_MAX_NODES);
+		if (lattice instanceof LatBandLattice) return lattice;
+		this.repaintOnceBuilt(lattice);
+		return undefined;
+	}
+
+	private repaintOnceBuilt(lattice: Promise<LatBandLattice>): void {
+		if (this.latticeWaits.has(lattice)) return;
+		this.latticeWaits.add(lattice);
+		void lattice.then(() => this.map?.triggerRepaint());
+	}
+
+	/**
+	 * The texture a raster draws an array from: of a native ICON grid on
+	 * `lattice` its field there, otherwise the array itself on its grid.
+	 */
+	private rasterTexture(
+		lattice: LatBandLattice | undefined,
+		values: Float32Array,
+		grid: { nx: number; ny: number },
+		label?: string
+	): WebGLTexture {
+		const renderer = this.renderer!;
+		if (!lattice) return renderer.getValueTexture(values, grid.nx, grid.ny, label);
+		const g = lattice.gridUniforms;
+		return renderer.getValueTexture(lattice.field(values), g.nx, g.ny, label);
+	}
+
+	/**
+	 * Uploads the texture a frame's raster will draw from (rasterTexture) ahead
+	 * of its commit. A native ICON grid in a view that draws from its lattice
+	 * waits for the lattice here, so its first frame does not have to draw the
+	 * mesh.
+	 */
+	private async warmRasterTexture(
+		latband: LatBandGrid | undefined,
+		values: Float32Array,
+		grid: { nx: number; ny: number },
+		label?: string
+	): Promise<void> {
+		if (latband && this.latticeDraws(latband)) {
+			const lattice = await latbandLattice(latband, DRAW_LATTICE_MAX_NODES);
+			const g = lattice.gridUniforms;
+			await this.renderer?.warmValueTexture(lattice.field(values), g.nx, g.ny, label);
+			return;
+		}
+		await this.renderer?.warmValueTexture(values, grid.nx, grid.ny, label);
 	}
 
 	/** A native ICON grid's mesh and its polygons around the current view. */
