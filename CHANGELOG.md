@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.4.0](https://github.com/open-meteo/weather-map-layer/compare/v0.3.5...v0.4.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* native icon seamless ([#425](https://github.com/open-meteo/weather-map-layer/issues/425))
+
+### Features
+
+* add lifted_index color scale ([#422](https://github.com/open-meteo/weather-map-layer/issues/422)) ([1a48757](https://github.com/open-meteo/weather-map-layer/commit/1a48757dba1f08c123ef39abba9558c0f876fce6))
+* native icon grids ([#423](https://github.com/open-meteo/weather-map-layer/issues/423)) ([0218013](https://github.com/open-meteo/weather-map-layer/commit/021801323338c190df2d79ca31e828ed779040b4))
+* native icon seamless ([#425](https://github.com/open-meteo/weather-map-layer/issues/425)) ([1b02de0](https://github.com/open-meteo/weather-map-layer/commit/1b02de0af29d2e2855936eec2f2c2c9cf0744f0c))
+* partial reads for native icon data ([#427](https://github.com/open-meteo/weather-map-layer/issues/427)) ([d99c8cd](https://github.com/open-meteo/weather-map-layer/commit/d99c8cd642598b1fc8813b9a7bbcb06ffce6b318))
+
+
+### Performance Improvements
+
+* draw native icon grids from a lattice when zoomed out ([#432](https://github.com/open-meteo/weather-map-layer/issues/432)) ([405bfed](https://github.com/open-meteo/weather-map-layer/commit/405bfed84ba9594e05fe3257d80694f2dfccf266))
+
 ## [0.3.5](https://github.com/open-meteo/weather-map-layer/compare/v0.3.4...v0.3.5) (2026-12-24)
 
 
