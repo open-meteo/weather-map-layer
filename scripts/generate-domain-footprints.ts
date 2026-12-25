@@ -39,6 +39,9 @@ const ARCH_POLY_DEGREE = 4; // degree of the polynomial fitted to each north/sou
 const ARCH_SAMPLES = 25; // points sampled along each fitted arch (smooth, high-resolution)
 const SIMPLIFY_TOLERANCE_DEG = 0.05; // Douglas–Peucker tolerance for projected-grid rings
 const BOUNDARY_SMOOTH_WINDOW = 11; // cells averaged along the ring to iron out the cell staircase
+// How far a native ICON cell reaches from its centre, in mean centre spacings
+// (the root of the area per cell): to the corners of its triangle.
+const NATIVE_CELL_REACH = 0.88;
 const pad = (n: number) => String(n).padStart(2, '0');
 
 // The data server validates the Referer; the reader's internal range requests
@@ -505,30 +508,50 @@ const traceProjectedFootprint = (
 
 /**
  * Footprint of a native ICON grid. Its cells have no index space to walk, so
- * the outline is traced on a lattice as fine as the cells, marked wherever the
- * grid answers with a cell, like a projected grid whose projection is the
- * identity. No data is read: the cells themselves are the footprint.
+ * the grid is marked on a lattice twice as fine as the cells: a node belongs
+ * to it within NATIVE_CELL_REACH of a cell centre, which is where the
+ * outermost triangles end. The limited-area grids are cut out of a rotated
+ * box, so the marked region is traced like a reprojected regular grid's, as
+ * four smooth arches that leave the sawtooth of the outermost cells out. No
+ * data is read: the cells themselves are the footprint.
  */
 const traceNativeFootprint = async (domain: Domain): Promise<Pt[] | undefined> => {
 	await GridFactory.preload(domain.grid);
 	const grid = GridFactory.create(domain.grid, null) as LatBandGrid;
 	const [west, south, east, north] = grid.getBounds();
-	const step = (grid.spacing * 180) / Math.PI;
+	const step = (grid.spacing * 180) / Math.PI / 2;
 	const nx = Math.ceil((east - west) / step) + 1;
 	const ny = Math.ceil((north - south) / step) + 1;
+	const { mercator } = grid.triangulation;
+	const reach = NATIVE_CELL_REACH * grid.spacing;
 	const mask = new Float32Array(nx * ny).fill(NaN);
 	for (let j = 0; j < ny; j++) {
+		const lat = ((south + j * step) * Math.PI) / 180;
 		for (let i = 0; i < nx; i++) {
-			if (grid.findCell(south + j * step, west + i * step) >= 0) mask[j * nx + i] = 1;
+			const lon = ((west + i * step) * Math.PI) / 180;
+			const cell = grid.findCell(south + j * step, west + i * step);
+			if (cell < 0) continue;
+			const cellLon = (mercator[2 * cell] * 2 - 1) * Math.PI;
+			const cellLat = Math.atan(Math.sinh(Math.PI * (1 - 2 * mercator[2 * cell + 1])));
+			const distance = Math.acos(
+				Math.min(
+					1,
+					Math.sin(lat) * Math.sin(cellLat) +
+						Math.cos(lat) * Math.cos(cellLat) * Math.cos(lon - cellLon)
+				)
+			);
+			if (distance <= reach) mask[j * nx + i] = 1;
 		}
 	}
-	return traceProjectedFootprint(mask, {
+	return traceFootprint(mask, {
+		type: 'regular',
 		nx,
 		ny,
+		lonMin: west,
+		latMin: south,
 		dx: step,
 		dy: step,
-		origin: [west, south],
-		projection: { reverse: (lon: number, lat: number) => [lat, lon] } as Projection
+		zoom: 0
 	});
 };
 
