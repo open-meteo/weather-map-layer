@@ -242,6 +242,20 @@ export const COLOR_SCALES: ColorScales = {
 			[85, 0, 0, 0.7]
 		]
 	},
+	lifted_index: {
+		type: 'breakpoint',
+		unit: '',
+		breakpoints: [-10, -8, -6, -4, -2, -1, 0],
+		colors: [
+			[128, 0, 128, 1],
+			[192, 0, 96, 0.92],
+			[255, 0, 0, 0.6],
+			[255, 165, 0, 0.4],
+			[255, 255, 0, 0.2],
+			[142, 213, 0, 0.1],
+			[57, 170, 0, 0]
+		]
+	},
 	ocean_current: {
 		type: 'breakpoint',
 		unit: 'm/s',
