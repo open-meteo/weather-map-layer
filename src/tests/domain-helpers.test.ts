@@ -78,6 +78,22 @@ describe('selectSeamlessLayers', () => {
 		]);
 	});
 
+	it('gates a native layer on the extent it declares, without its centres file', () => {
+		const icon = domainOptions.find((d) => d.value === 'dwd_icon_seamless') as SeamlessDomain;
+		const layers = (viewportBounds: [number, number, number, number]) =>
+			selectSeamlessLayers(icon, domainOptions, { viewportBounds }).map(
+				({ domain }) => domain.value
+			);
+		expect(layers([-120, 30, -100, 45])).toEqual(['dwd_icon_global_native']);
+		// West of ICON-D2, inside ICON-EU
+		expect(layers([-20, 36, -8, 44])).toEqual(['dwd_icon_eu_native', 'dwd_icon_global_native']);
+		expect(layers([5, 47, 15, 55])).toEqual([
+			'dwd_icon_d2_native',
+			'dwd_icon_eu_native',
+			'dwd_icon_global_native'
+		]);
+	});
+
 	it('leaves out layers past their forecast horizon', () => {
 		expect(layerValues({ leadTimeHours: 50 })).toEqual([
 			'meteofrance_arome_france0025',

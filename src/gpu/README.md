@@ -77,7 +77,12 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   like the CPU worker). Sub-layers load lazily per zoom level with the same
   viewport/lead-time gates as the CPU handler; a sub-layer joining or leaving
   the drawn set ramps in with a reveal morph out of (or back into) the
-  coarser field instead of popping.
+  coarser field instead of popping. A composite of native ICON grids
+  (`dwd_icon_seamless`) cannot share one shader pass, since a mesh only draws
+  alone: its layers draw one by one, coarsest first, into an offscreen target
+  (composite-target.ts) where every finer layer takes over the pixels it has
+  data for, and the result is composited onto the map. A layer joining or
+  leaving fades in colours there, where the single pass morphs values.
 - **Wind arrows** (`setArrows`, arrows.ts): a hybrid pass in the same layer.
   The CPU samples speed/direction at a sparse map-fixed lattice with the tile
   worker's samplers (incl. the seamless vector blend), the GPU draws one
@@ -93,7 +98,10 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   with the same generated grid samplers as the raster, so all grid kinds and
   seamless composites work and no component copies are kept. `fieldDownsample`
   advects through a copy averaged by component over blocks of grid cells
-  instead of the native grid (regular and projected grids).
+  instead of the native grid (regular and projected grids). A native ICON
+  grid has no per-point lookup in a shader, so its particles read the field
+  from a regular lattice about as fine as the cells (latband-lattice.ts):
+  every node takes its nearest cell, looked up once per grid.
   Trails accumulate in screen-space RGBA8 buffers; a camera
   move reprojects the history (plane homography on flat mercator, a two-pass
   warp through mercator space on the globe and over terrain), so trails
@@ -154,7 +162,6 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
 - WebGL context loss: MapLibre drops custom layers (calling `onRemove`, which
   frees the shared renderer); the host re-adds them after
   `webglcontextrestored`.
-- Native ICON grids draw the raster, contours and arrows, but no particles
-  and no advected blend (both sample the field at arbitrary points, which
-  the mesh draw cannot), and their contours fade out below a few pixels per
-  cell (no downsampled pass, like the gaussian grid).
+- Native ICON grids have no advected blend (it samples the field at
+  arbitrary points, which the mesh draw cannot), and their contours fade out
+  below a few pixels per cell (no downsampled pass, like the gaussian grid).

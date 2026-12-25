@@ -46,10 +46,12 @@ import type {
 
 import { buildArrowAnchors, buildArrowInstances } from './arrows';
 import type { ArrowAnchors, ArrowSampler, GpuArrowConfig } from './arrows';
+import { CompositeTarget } from './composite-target';
 import { loadOmUrl } from './data';
 import { downsampleRegular, downsampleVectorGrid } from './downsample';
 import { computeGridUniforms } from './grid-uniforms';
 import type { GpuGridUniforms } from './grid-uniforms';
+import { LatBandLattice, latbandLattice } from './latband-lattice';
 import { latbandRanges } from './latband-mesh';
 import type { LatBandMeshDraw } from './latband-mesh';
 import { ParticleSystem, ZOOM_SPEED_FROM } from './particles';
@@ -326,6 +328,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private elevationBuilder: TerrainElevationBuilder | undefined;
 	/** Offscreen target making the draped layer a solid surface (3D terrain). */
 	private surface: SurfaceTarget | undefined;
+	/** Offscreen target of a composite drawn layer by layer (native ICON meshes). */
+	private layerwise: CompositeTarget | undefined;
+	/** Native ICON grids whose particle lattice this layer repaints for once built. */
+	private latticeWaits = new WeakSet<LatBandGrid>();
 	/** Last particle-update timestamp; 0 restarts the step clock. */
 	private particleLastTime = 0;
 	/** Resumes the particle animation, which pauses while the page has no focus. */
@@ -688,6 +694,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (sequence !== this.loadSequence) return null;
 			if (directions && this.particlesReadDirections(g)) {
 				await this.renderer.warmValueTexture(directions, g.nx, g.ny);
+				if (sequence !== this.loadSequence) return null;
+			}
+			if (latband) {
+				await this.warmLatbandParticleField(latband, values, directions);
 				if (sequence !== this.loadSequence) return null;
 			}
 			if (from) {
@@ -1222,6 +1232,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		this.elevationBuilder = undefined;
 		this.surface?.dispose();
 		this.surface = undefined;
+		this.layerwise?.dispose();
+		this.layerwise = undefined;
 		if (this.renderer && this.arrowInstances) {
 			this.renderer.deleteArrowInstances(this.arrowInstances);
 			this.arrowInstances = undefined;
@@ -1520,16 +1532,19 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 */
 	private particlesReadDirections(g: GpuGridUniforms): boolean {
 		if (!this.particles) return false;
+		// A native ICON grid's particles read its lattice copy (latbandParticleField)
+		if (g.gridKind === 'latband') return false;
 		const factor = Math.round(this.particles.fieldDownsample ?? 1);
 		return factor <= 1 || g.gridKind === 'gaussian';
 	}
 
 	/** The particle pass's field layer for a plain frame. */
 	private plainParticleLayers(frame: PlainFrame): ParticleFieldLayer[] {
-		// The update pass samples the field at the particles; a native ICON
-		// grid only draws as a mesh, so it has no particles (yet).
-		if (!this.particles || frame.gridUniforms.gridKind === 'latband') return [];
-		if (!frame.directions) return [];
+		if (!this.particles || !frame.directions) return [];
+		if (frame.latband) {
+			const field = this.latbandParticleField(frame.latband, frame.values, frame.directions);
+			return field ? [field] : [];
+		}
 		return [
 			this.particleFieldOf(
 				frame.values,
@@ -1547,6 +1562,19 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		mix: number
 	): { valuesTexture: WebGLTexture; directionsTexture: WebGLTexture } | undefined {
 		if (mix >= 1 || !this.particlePrev || !this.particles) return undefined;
+		if (frame.latband) {
+			const field = this.latbandParticleField(
+				frame.latband,
+				this.particlePrev.values,
+				this.particlePrev.directions
+			);
+			return (
+				field && {
+					valuesTexture: field.valuesTexture,
+					directionsTexture: field.directionsTexture
+				}
+			);
+		}
 		// particlePrev is only set for same-geometry commits, so the previous
 		// arrays share the current frame's texture dimensions (and downsample
 		// onto the same coarse lattice).
@@ -1591,6 +1619,52 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			valuesTexture: renderer.getValueTexture(values, g.nx, g.ny, stateKey),
 			directionsTexture: renderer.getValueTexture(directions, g.nx, g.ny)
 		};
+	}
+
+	/**
+	 * The particle field of a native ICON grid: its arrays on the grid's
+	 * lattice (see LatBandLattice), since the update pass samples the field at
+	 * the particles and the grid itself only draws as a mesh. Undefined while
+	 * the lattice is being built; the layer repaints once it is there.
+	 */
+	private latbandParticleField(
+		grid: LatBandGrid,
+		values: Float32Array,
+		directions: Float32Array
+	): ParticleFieldLayer | undefined {
+		const lattice = latbandLattice(grid);
+		if (!(lattice instanceof LatBandLattice)) {
+			if (!this.latticeWaits.has(grid)) {
+				this.latticeWaits.add(grid);
+				void lattice.then(() => this.map?.triggerRepaint());
+			}
+			return undefined;
+		}
+		const g = lattice.gridUniforms;
+		const renderer = this.renderer!;
+		return {
+			gridUniforms: g,
+			valuesTexture: renderer.getValueTexture(lattice.field(values), g.nx, g.ny),
+			directionsTexture: renderer.getValueTexture(lattice.field(directions), g.nx, g.ny)
+		};
+	}
+
+	/**
+	 * Builds what the flow particles read of a native ICON grid's arrays (see
+	 * latbandParticleField) ahead of the commit, like the value textures are
+	 * warmed: the first frame of a timestep then finds lattice, fields and
+	 * textures, where it would have to make them all within the frame.
+	 */
+	private async warmLatbandParticleField(
+		grid: LatBandGrid,
+		values: Float32Array,
+		directions: Float32Array | undefined
+	): Promise<void> {
+		if (!this.particles || !directions || !this.renderer) return;
+		const lattice = await latbandLattice(grid);
+		const g = lattice.gridUniforms;
+		await this.renderer?.warmValueTexture(lattice.field(values), g.nx, g.ny);
+		await this.renderer?.warmValueTexture(lattice.field(directions), g.nx, g.ny);
 	}
 
 	private renderSeamless(
@@ -1701,7 +1775,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		// contourDownsampledDraw.
 		let contours: GpuContourDraw | undefined;
 		let extraContours: { layers: GpuLayerDraw[]; draw: GpuContourDraw } | undefined;
-		if (
+		const layerwise = drawnData.some((data) => data.latband);
+		if (layerwise) {
+			this.drawSeamlessLayerwise(gl, projection, frame, drawLayers, drawnData, opacity, mix);
+		} else if (
 			drawnData.every(
 				(data) => this.cellPxOf(data.gridUniforms) >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX
 			)
@@ -1710,7 +1787,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		} else {
 			extraContours = this.seamlessContourLayers(frame, drawLayers, drawnData, opacity, mix);
 		}
-		if (this.drawRaster || contours) {
+		if (!layerwise && (this.drawRaster || contours)) {
 			renderer.draw({
 				projection,
 				layers: drawLayers,
@@ -1776,6 +1853,73 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	}
 
 	/**
+	 * A composite with native ICON meshes among its layers, drawn layer by
+	 * layer: a mesh only draws alone, so the layers cannot meet in one shader
+	 * pass like lattice grids. They draw coarsest first into an offscreen
+	 * target, where every finer layer takes over the pixels it has data for
+	 * (see CompositeTarget). Each one keeps its own temporal blend, contours
+	 * and quantisation step, and a layer joining or leaving fades by its reveal
+	 * factor, in colours where the single pass morphs values.
+	 */
+	private drawSeamlessLayerwise(
+		gl: WebGL2RenderingContext,
+		projection: GpuDrawOptions['projection'],
+		frame: SeamlessFrame,
+		drawLayers: GpuLayerDraw[],
+		drawnData: GpuSeamlessLayerData[],
+		opacity: number,
+		mix: number
+	): void {
+		const renderer = this.renderer!;
+		const clipMask = frame.clipping?.polygons ? renderer.getClipMask(frame.clipping) : undefined;
+		const lut = renderer.getLut(frame.colorScale, frame.colorBlend);
+		this.layerwise ??= new CompositeTarget(gl);
+		this.layerwise.begin(projection.elevation ? this.surface?.depthTexture : undefined);
+		// The map's framebuffer and blend state come back whatever a draw throws
+		try {
+			for (let i = drawLayers.length - 1; i >= 0; i--) {
+				const layer = drawLayers[i];
+				const data = drawnData[i];
+				const g = data.gridUniforms;
+				const contours =
+					this.cellPxOf(g) >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX
+						? this.contourStyleDraw(frame.intervals, opacity)
+						: this.contourDrawOf(frame.intervals, opacity, g);
+				// Lines only, and none for this layer: the coarsest then draws
+				// nothing, but a finer one still takes its pixels over, empty, or
+				// the lines of the layer below would show within its data.
+				const coarsest = i === drawLayers.length - 1;
+				if (!this.drawRaster && !contours && coarsest) continue;
+				if (!coarsest) this.layerwise.replaceBy(layer.reveal ?? 1);
+				renderer.draw({
+					projection,
+					layers: [
+						{
+							gridUniforms: g,
+							valuesTexture: layer.valuesTexture,
+							mesh: data.latband && this.latbandMeshDraw(data.latband, frame.interpolation)
+						}
+					],
+					interpolation: frame.interpolation,
+					prevTexture: mix < 1 ? layer.prevTexture : undefined,
+					mix,
+					lut,
+					halfQuantum: computeHalfQuantum(data.scaleFactor),
+					opacity: this.drawRaster ? opacity : 0,
+					clipBounds: frame.clipBounds,
+					clipMask,
+					worldOffsets: data.latband
+						? this.meshWorldOffsets(projection)
+						: this.worldOffsets(projection),
+					contours
+				});
+			}
+		} finally {
+			this.layerwise.end();
+		}
+	}
+
+	/**
 	 * The particle pass's field layers for a seamless composite: the same
 	 * finest-first stack as the raster draw, sampled as vectors.
 	 * All drawn sub-layers must carry directions, or the composite would fall
@@ -1788,16 +1932,22 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	): ParticleFieldLayer[] {
 		if (!this.particles || drawn.length === 0) return [];
 		if (drawn.some((data) => !data.data.directions)) return [];
-		return drawn.map((data, i) => ({
-			...this.particleFieldOf(
-				data.values,
-				data.data.directions!,
-				data.gridUniforms,
-				data.fullOrigin,
-				data.stateKey
-			),
-			reveal: drawLayers[i].reveal
-		}));
+		const layers: ParticleFieldLayer[] = [];
+		for (const [i, data] of drawn.entries()) {
+			const field = data.latband
+				? this.latbandParticleField(data.latband, data.values, data.data.directions!)
+				: this.particleFieldOf(
+						data.values,
+						data.data.directions!,
+						data.gridUniforms,
+						data.fullOrigin,
+						data.stateKey
+					);
+			// Like a layer without directions: no field until every lattice is built
+			if (!field) return [];
+			layers.push({ ...field, reveal: drawLayers[i].reveal });
+		}
+		return layers;
 	}
 
 	/**
@@ -2179,6 +2329,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				const directions = data.data.directions;
 				if (directions && this.particlesReadDirections(g)) {
 					await this.renderer.warmValueTexture(directions, g.nx, g.ny);
+				}
+				if (data.latband) {
+					await this.warmLatbandParticleField(data.latband, data.values, directions);
 				}
 				if (fromData) {
 					await this.renderer.warmValueTexture(fromData.values, g.nx, g.ny, fromData.stateKey);

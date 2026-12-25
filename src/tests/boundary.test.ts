@@ -1,3 +1,4 @@
+import { getDomainBoundary } from '../domain-footprints';
 import { domainOptions } from '../domains';
 import { GridFactory } from '../grids/index';
 import { describe, expect, it } from 'vitest';
@@ -51,6 +52,44 @@ describe('getBoundaryPolygon', () => {
 			[east, maxLat],
 			[minLon, maxLat],
 			[minLon, south]
+		]);
+	});
+
+	it('outlines a native ICON layer of a composite without its centres file', () => {
+		for (const value of ['dwd_icon_d2_native', 'dwd_icon_eu_native']) {
+			const domain = domainOptions.find((d) => d.value === value) as Domain;
+			const ring = getDomainBoundary(domain);
+			expect(ring.length).toBeGreaterThan(8);
+			expect(ring[0]).toEqual(ring[ring.length - 1]);
+			// within the extent the grid declares for the same purpose
+			const [west, south, east, north] = GridFactory.bounds(domain.grid);
+			for (const [lon, lat] of ring) {
+				expect(lon).toBeGreaterThanOrEqual(west);
+				expect(lon).toBeLessThanOrEqual(east);
+				expect(lat).toBeGreaterThanOrEqual(south);
+				expect(lat).toBeLessThanOrEqual(north);
+			}
+		}
+	});
+
+	it('boxes a native ICON grid that is not loaded with the extent it declares', () => {
+		const box = (value: string) =>
+			getDomainBoundary(domainOptions.find((d) => d.value === value) as Domain);
+		// no footprint and no centres file: the declared extent, the world without one
+		const [west, south, east, north] = [-25.8, 24.7, 64.3, 71.8];
+		expect(box('dwd_icon_eu_eps_native')).toEqual([
+			[west, south],
+			[east, south],
+			[east, north],
+			[west, north],
+			[west, south]
+		]);
+		expect(box('dwd_icon_global_native')).toEqual([
+			[-180, -90],
+			[180, -90],
+			[180, 90],
+			[-180, 90],
+			[-180, -90]
 		]);
 	});
 

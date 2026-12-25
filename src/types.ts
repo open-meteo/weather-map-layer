@@ -284,6 +284,12 @@ export interface LatBandGridData extends BaseGridData {
 	type: 'latband';
 	/** URL of the grid's cell centres file, fetched once by GridFactory.preload */
 	geometry: string;
+	/**
+	 * Extent of a limited-area grid as [west, south, east, north], for what is
+	 * decided before the centres file is loaded: which layers of a composite a
+	 * view needs (see GridFactory.bounds). A grid without it counts as global.
+	 */
+	bounds?: Bounds;
 }
 
 export interface GaussianGridData extends BaseGridData {

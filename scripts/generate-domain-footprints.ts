@@ -8,6 +8,9 @@
  *   shape). Their outline is traced as four smooth polynomial arches —
  *   north/south and east/west, since a reprojected grid curves on every side
  *   (see `traceFootprint`).
+ * - Native ICON sub-domains: the outline of their cells with data, known only
+ *   once the grid's centres file and a data file are loaded, which a border
+ *   drawn beside the map cannot wait for (see `traceNativeFootprint`).
  * - Projected grids listed in `PROJECTED_FOOTPRINT_DOMAINS` (e.g. RRFS North
  *   America, whose rotated grid box reaches around the pole while the data is
  *   masked to the compute domain). These are traced in their own projected space,
@@ -23,6 +26,7 @@
 import { isSeamlessDomain, resolveConcreteDomain } from '../src/domain-helpers';
 import { domainOptions } from '../src/domains';
 import { GridFactory } from '../src/grids/index';
+import type { LatBandGrid } from '../src/grids/latband/latband';
 import type { Projection } from '../src/grids/projections';
 import { WeatherMapLayerFileReader } from '../src/om-file-reader';
 import { writeFileSync } from 'fs';
@@ -35,6 +39,9 @@ const ARCH_POLY_DEGREE = 4; // degree of the polynomial fitted to each north/sou
 const ARCH_SAMPLES = 25; // points sampled along each fitted arch (smooth, high-resolution)
 const SIMPLIFY_TOLERANCE_DEG = 0.05; // Douglas–Peucker tolerance for projected-grid rings
 const BOUNDARY_SMOOTH_WINDOW = 11; // cells averaged along the ring to iron out the cell staircase
+// How far a native ICON cell reaches from its centre, in mean centre spacings
+// (the root of the area per cell): to the corners of its triangle.
+const NATIVE_CELL_REACH = 0.88;
 const pad = (n: number) => String(n).padStart(2, '0');
 
 // The data server validates the Referer; the reader's internal range requests
@@ -52,8 +59,8 @@ const PROJECTED_FOOTPRINT_DOMAINS = ['ncep_rrfs_north_america'];
 
 type Pt = [number, number];
 
-/** Collect the regular-grid sub-domains used by seamless domains (the blending layers). */
-const regularSubDomains = (): Domain[] => {
+/** Collect the sub-domains of a grid type used by seamless domains (the blending layers). */
+const subDomains = (type: 'regular' | 'latband'): Domain[] => {
 	const seen = new Set<string>();
 	const out: Domain[] = [];
 	for (const d of domainOptions) {
@@ -61,7 +68,7 @@ const regularSubDomains = (): Domain[] => {
 		// Skip the last (global fallback) layer — it never needs a footprint.
 		for (const layer of d.layers.slice(0, -1)) {
 			const concrete = resolveConcreteDomain(layer.domainValue, domainOptions);
-			if (concrete && concrete.grid.type === 'regular' && !seen.has(concrete.value)) {
+			if (concrete && concrete.grid.type === type && !seen.has(concrete.value)) {
 				seen.add(concrete.value);
 				out.push(concrete);
 			}
@@ -499,6 +506,60 @@ const traceProjectedFootprint = (
 	]);
 };
 
+/**
+ * Footprint of a native ICON grid's data. Its cells have no index space to
+ * walk, so the grid is marked on a lattice twice as fine as the cells: a node
+ * belongs to it within NATIVE_CELL_REACH of a cell centre, which is where the
+ * outermost triangles end, and only where that cell has a value. A model run
+ * as a nest leaves the cells of its lateral boundary zone empty (ICON-D2: the
+ * first 3% of the cells, a rim some fifteen cells deep), so its data ends
+ * well inside its grid. The limited-area grids are cut out of a rotated box,
+ * so the marked region is traced like a reprojected regular grid's, as four
+ * smooth arches that leave the sawtooth of the outermost cells out.
+ */
+const traceNativeFootprint = async (
+	domain: Domain,
+	values: Float32Array
+): Promise<Pt[] | undefined> => {
+	await GridFactory.preload(domain.grid);
+	const grid = GridFactory.create(domain.grid, null) as LatBandGrid;
+	const [west, south, east, north] = grid.getBounds();
+	const step = (grid.spacing * 180) / Math.PI / 2;
+	const nx = Math.ceil((east - west) / step) + 1;
+	const ny = Math.ceil((north - south) / step) + 1;
+	const { mercator } = grid.triangulation;
+	const reach = NATIVE_CELL_REACH * grid.spacing;
+	const mask = new Float32Array(nx * ny).fill(NaN);
+	for (let j = 0; j < ny; j++) {
+		const lat = ((south + j * step) * Math.PI) / 180;
+		for (let i = 0; i < nx; i++) {
+			const lon = ((west + i * step) * Math.PI) / 180;
+			const cell = grid.findCell(south + j * step, west + i * step);
+			if (cell < 0 || Number.isNaN(values[cell])) continue;
+			const cellLon = (mercator[2 * cell] * 2 - 1) * Math.PI;
+			const cellLat = Math.atan(Math.sinh(Math.PI * (1 - 2 * mercator[2 * cell + 1])));
+			const distance = Math.acos(
+				Math.min(
+					1,
+					Math.sin(lat) * Math.sin(cellLat) +
+						Math.cos(lat) * Math.cos(cellLat) * Math.cos(lon - cellLon)
+				)
+			);
+			if (distance <= reach) mask[j * nx + i] = 1;
+		}
+	}
+	return traceFootprint(mask, {
+		type: 'regular',
+		nx,
+		ny,
+		lonMin: west,
+		latMin: south,
+		dx: step,
+		dy: step,
+		zoom: 0
+	});
+};
+
 const main = async () => {
 	const projectedDomains = PROJECTED_FOOTPRINT_DOMAINS.map((value) => {
 		const domain = domainOptions.find((d) => d.value === value);
@@ -507,7 +568,32 @@ const main = async () => {
 	});
 
 	const footprints: Record<string, Pt[]> = {};
-	for (const domain of [...regularSubDomains(), ...projectedDomains]) {
+	for (const domain of subDomains('latband')) {
+		const url = await omUrlForLatest(domain.value);
+		if (!url) {
+			console.warn(`! ${domain.value}: no latest.json — skipped`);
+			continue;
+		}
+		const reader = new WeatherMapLayerFileReader({ useSAB: false });
+		try {
+			const { values } = await reader.readVariable(url, 'temperature_2m', null);
+			if (!values) throw new Error('no values');
+			const ring = await traceNativeFootprint(domain, values);
+			if (!ring) {
+				console.warn(`! ${domain.value}: could not trace footprint`);
+				continue;
+			}
+			let nan = 0;
+			for (let i = 0; i < values.length; i++) if (Number.isNaN(values[i])) nan++;
+			footprints[domain.value] = ring;
+			console.log(
+				`✓ ${domain.value}: ${((nan / values.length) * 100).toFixed(1)}% of the cells empty → ${ring.length} points`
+			);
+		} catch (e) {
+			console.warn(`! ${domain.value}: ${(e as Error).message}`);
+		}
+	}
+	for (const domain of [...subDomains('regular'), ...projectedDomains]) {
 		const url = await omUrlForLatest(domain.value);
 		if (!url) {
 			console.warn(`! ${domain.value}: no latest.json — skipped`);
@@ -544,9 +630,9 @@ const main = async () => {
 
 	const body =
 		`// AUTO-GENERATED by scripts/generate-domain-footprints.ts — do not edit by hand.\n` +
-		`// Approximate non-NULL data footprints (closed [lon, lat] rings) for NaN-padded\n` +
-		`// grids, so domain borders follow the real data shape instead of the rectangular\n` +
-		`// grid box. Regenerate with: npm run generate:footprints\n` +
+		`// Approximate data footprints (closed [lon, lat] rings) for NaN-padded grids and\n` +
+		`// for native ICON grids, so domain borders follow the real data shape instead of\n` +
+		`// the rectangular grid box. Regenerate with: npm run generate:footprints\n` +
 		`import { GridFactory } from './grids/index';\n\n` +
 		`import type { Domain } from './types';\n\n` +
 		`const DOMAIN_FOOTPRINTS: Record<string, Array<[number, number]>> = ${JSON.stringify(
@@ -557,12 +643,13 @@ const main = async () => {
 		`/**\n` +
 		` * Returns the domain's outline as a closed \`[lon, lat]\` ring: the precomputed\n` +
 		` * data-shape footprint when one exists (NULL-padded grids whose real data region\n` +
-		` * is smaller than the grid box), otherwise the grid's boundary polygon\n` +
-		` * (\`getBoundaryPolygon\`). Rings unwrap longitudes like \`getBoundaryPolygon\`:\n` +
+		` * is smaller than the grid box, native ICON grids), otherwise the grid's boundary polygon\n` +
+		` * (\`getBoundaryPolygon\`; see \`GridFactory.boundary\` for a native ICON grid that\n` +
+		` * is not loaded yet). Rings unwrap longitudes like \`getBoundaryPolygon\`:\n` +
 		` * one enclosing a pole ends 360° east of where it starts.\n` +
 		` */\n` +
 		`export const getDomainBoundary = (domain: Domain): Array<[number, number]> =>\n` +
-		`\tDOMAIN_FOOTPRINTS[domain.value] ?? GridFactory.create(domain.grid, null).getBoundaryPolygon();\n`;
+		`\tDOMAIN_FOOTPRINTS[domain.value] ?? GridFactory.boundary(domain.grid);\n`;
 
 	writeFileSync(new URL('../src/domain-footprints.ts', import.meta.url), body);
 	console.log(`\nWrote src/domain-footprints.ts (${Object.keys(footprints).length} domains)`);

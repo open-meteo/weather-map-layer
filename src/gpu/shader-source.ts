@@ -1383,10 +1383,9 @@ ${clipMaskCheck}
 	float value = ${currentValue};
 ${temporal}
 ${spec.contours ? '	// Sampled before the divergent return below, so quad derivatives are valid\n	float contourVW = fwidth(value);' : ''}
-	if (isMissing(value)) {
-		fragColor = vec4(0.0);
-		return;
-	}
+	// Left untouched rather than cleared: in a composite drawn layer by layer
+	// (CompositeTarget) the coarser layer below shows where this one has no data.
+	if (isMissing(value)) discard;
 
 	float t = clamp((value + u_halfQuantum - u_lutRange.x) * u_lutRange.y, 0.0, 1.0);
 	vec4 color = texture(u_lut, vec2(u_lutRange.z + t * u_lutRange.w, 0.5));

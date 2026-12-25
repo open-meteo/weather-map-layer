@@ -5,7 +5,7 @@ import { LatBandGrid } from './latband/latband';
 import { ProjectionGrid } from './projected';
 import { RegularGrid } from './regular';
 
-import { DimensionRange, GridData, InterpolationMethod, SharedGeometry } from '../types';
+import { Bounds, DimensionRange, GridData, InterpolationMethod, SharedGeometry } from '../types';
 
 const GRID_CACHE_MAX = 32;
 const gridCache = new Map<string, GridInterface>();
@@ -39,6 +39,37 @@ export class GridFactory {
 			void (this.create(data, null) as LatBandGrid).cellNeighbours;
 		}
 		return [{ key: data.geometry, geometry }];
+	}
+
+	/**
+	 * A grid's extent, available without its geometry: a file-backed grid
+	 * answers with the extent it declares (LatBandGridData.bounds), every other
+	 * grid with its own bounds.
+	 */
+	static bounds(data: GridData): Bounds {
+		if (data.type === 'latband') return data.bounds ?? [-180, -90, 180, 90];
+		return this.create(data, null).getBounds();
+	}
+
+	/**
+	 * A grid's outline as a closed [lon, lat] ring (see
+	 * GridInterface.getBoundaryPolygon), available without its geometry: a
+	 * file-backed grid that is not loaded yet answers with the box of the
+	 * extent it declares, where a caller would otherwise have to load the grid
+	 * to draw a border around it.
+	 */
+	static boundary(data: GridData): Array<[number, number]> {
+		if (data.type === 'latband' && !getGeometry(data.geometry)) {
+			const [west, south, east, north] = this.bounds(data);
+			return [
+				[west, south],
+				[east, south],
+				[east, north],
+				[west, north],
+				[west, south]
+			];
+		}
+		return this.create(data, null).getBoundaryPolygon();
 	}
 
 	static create(data: GridData, ranges: DimensionRange[] | null = null): GridInterface {

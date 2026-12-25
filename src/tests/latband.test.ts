@@ -1,3 +1,4 @@
+import { LatBandLattice, latbandLattice } from '../gpu/latband-lattice';
 import { latbandRanges } from '../gpu/latband-mesh';
 import { GridFactory } from '../grids/factory';
 import {
@@ -772,6 +773,56 @@ describe('polygon ranges', () => {
 			0,
 			grid.triangulation.polygons.length / POLYGON_CORNERS
 		]);
+	});
+});
+
+describe('lattice for the particles', () => {
+	test('reads every node from its nearest cell, and nothing off the grid', async () => {
+		const grid = new LatBandGrid(
+			{ type: 'latband', nx: honeycombPoints.length, ny: 1, geometry: 'test://honeycomb' },
+			honeycombFile
+		);
+		const lattice = await LatBandLattice.build(grid);
+		const g = lattice.gridUniforms;
+		expect(g.gridKind).toBe('regular');
+		expect(g.lonWrap).toBe(false);
+		// about as fine as the cells: the tiling's centres are 0.115 degrees apart
+		expect(g.dx).toBeGreaterThan(0.05);
+		expect(g.dx).toBeLessThan(0.25);
+
+		const cellNumbers = Float32Array.from(honeycombPoints, (_, cell) => cell);
+		const field = lattice.field(cellNumbers);
+		expect(field).toHaveLength(g.nx * g.ny);
+		expect(lattice.field(cellNumbers)).toBe(field);
+		let onGrid = 0;
+		for (let j = 0; j < g.ny; j++) {
+			for (let i = 0; i < g.nx; i++) {
+				const cell = grid.findCell(g.originY + j * g.dy, g.originX + i * g.dx);
+				if (cell < 0) expect(field[j * g.nx + i]).toBeNaN();
+				else expect(field[j * g.nx + i]).toBe(cell);
+				if (cell >= 0) onGrid++;
+			}
+		}
+		// the tiling is a parallelogram in its bounds: part of the lattice is off it
+		expect(onGrid).toBeGreaterThan(0.4 * field.length);
+		expect(onGrid).toBeLessThan(field.length);
+	});
+
+	test('closes around the globe for a global grid, and is built once per grid', async () => {
+		const grid = new LatBandGrid(globalData, globalFile);
+		const pending = latbandLattice(grid);
+		expect(latbandLattice(grid)).toBe(pending);
+		const lattice = await pending;
+		expect(latbandLattice(grid)).toBe(lattice);
+		const g = lattice.gridUniforms;
+		expect(g.lonWrap).toBe(true);
+		expect(g.nx * g.dx).toBeCloseTo(360, 9);
+		expect(g.originY).toBe(-90);
+		expect(g.originY + (g.ny - 1) * g.dy).toBeCloseTo(90, 9);
+		// Random centres leave a gap here and there, wider than a cell is accepted from
+		const field = lattice.field(new Float32Array(globalPoints.length).fill(1));
+		const onGrid = field.filter((value) => value === 1).length;
+		expect(onGrid).toBeGreaterThan(0.9 * field.length);
 	});
 });
 

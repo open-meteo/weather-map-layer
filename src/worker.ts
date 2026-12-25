@@ -6,7 +6,7 @@ import { clipRasterToPolygons } from './utils/clipping';
 import { generateContours } from './utils/contours';
 import { generateGridPoints } from './utils/grid-points';
 import { halfQuantum, tile2lat, tile2lon } from './utils/math';
-import { createSamplers } from './utils/samplers';
+import { createSamplers, renderTileLayers } from './utils/samplers';
 import { makeColorSampler } from './utils/styling';
 import { generateWindBarbs } from './utils/wind-barbs';
 
@@ -77,15 +77,13 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 
 		// Grids that rasterise their native cells forward (ICON) fill the whole
 		// tile in one call: far faster than the per-pixel search below, with
-		// exact cell boundaries. Only a plain request takes it; a composite's
-		// layers are merged point by point through the samplers. The raster holds
-		// raw values, so the threshold offset the samplers apply (see
-		// `sampleThresholdValue`) is added per pixel here.
-		const raster =
-			layers.length === 1
-				? gridSources[0].grid.renderTile?.(gridSources[0].values, x, y, z, tileSize, interpolation)
-				: undefined;
-		const rasterHalfQuantum = halfQuantum(layers[0].data.scaleFactor);
+		// exact cell boundaries. A composite of such grids is merged from its
+		// layers' rasters, finest-first like the samplers; any other composite
+		// goes point by point through them. The raster holds raw values, so the
+		// threshold offset the samplers apply (see `sampleThresholdValue`) is
+		// added per pixel here, with the step of the layer the pixel came from.
+		const halfQuanta = layers.map((layer) => halfQuantum(layer.data.scaleFactor));
+		const tile = renderTileLayers(gridSources, x, y, z, tileSize, interpolation);
 
 		// Longitude depends only on the column (j), so resolve all tileSize values
 		// once up front instead of re-deriving them for every row — turns tileSize²
@@ -114,7 +112,9 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 
 				// Threshold-offset sample, so colour band edges stay off the
 				// quantization grid (see `sampleThresholdValue`).
-				const px = raster ? raster[ind] + rasterHalfQuantum : sampleThresholdValue(lat, lon);
+				const px = tile
+					? tile.values[ind] + halfQuanta[tile.layer ? tile.layer[ind] : tile.only]
+					: sampleThresholdValue(lat, lon);
 
 				if (isFinite(px)) {
 					const color = sampleColor(px, colorOut);

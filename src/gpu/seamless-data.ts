@@ -9,6 +9,7 @@
  */
 import { resolveConcreteDomain } from '../domain-helpers';
 import { GridFactory } from '../grids/index';
+import type { LatBandGrid } from '../grids/latband/latband';
 import {
 	DEFAULT_MAX_STATES_WITH_DATA,
 	ensureData,
@@ -45,6 +46,8 @@ export interface GpuSeamlessLayerData {
 	gridUniforms: GpuGridUniforms;
 	/** Origin of the uncropped grid, anchoring the downsampled contour blocks. */
 	fullOrigin?: [number, number];
+	/** A native ICON grid, drawn as its mesh (gridKind 'latband'). */
+	latband?: LatBandGrid;
 }
 
 /** The sub-layers active for a zoom level (finest-first, minZoom gate). */
@@ -96,7 +99,8 @@ export const loadSeamlessLayer = async (
 		return null;
 	}
 
-	const domainBounds = GridFactory.create(concreteDomain.grid, null).getBounds() as Bounds;
+	// Known without the grid's geometry: a gated native layer never fetches its file
+	const domainBounds = GridFactory.bounds(concreteDomain.grid);
 	// The same URL and state-key substitution as the protocol's `resolveLayers`,
 	// so a sub-layer's state is shared with the CPU tiles for it.
 	const concreteBaseUrl = replaceUrlDomain(
@@ -141,15 +145,16 @@ export const loadSeamlessLayer = async (
 	);
 
 	try {
-		const data = await ensureData(state, instance.omFileReader, settings.postReadCallback, signal);
+		const [data] = await Promise.all([
+			ensureData(state, instance.omFileReader, settings.postReadCallback, signal),
+			GridFactory.preload(concreteDomain.grid)
+		]);
 		const values = data.values;
 		if (!values) return null;
 
 		const gridUniforms = computeGridUniforms(concreteDomain.grid, state.ranges);
-		const fullUniforms =
-			gridUniforms.gridKind === 'gaussian'
-				? undefined
-				: computeGridUniforms(concreteDomain.grid, null);
+		const lattice = gridUniforms.gridKind !== 'gaussian' && gridUniforms.gridKind !== 'latband';
+		const fullUniforms = lattice ? computeGridUniforms(concreteDomain.grid, null) : undefined;
 		return {
 			domain: concreteDomain,
 			values,
@@ -158,7 +163,11 @@ export const loadSeamlessLayer = async (
 			stateKey: concreteKey,
 			scaleFactor: data.scaleFactor,
 			gridUniforms,
-			fullOrigin: fullUniforms ? [fullUniforms.originX, fullUniforms.originY] : undefined
+			fullOrigin: fullUniforms ? [fullUniforms.originX, fullUniforms.originY] : undefined,
+			latband:
+				concreteDomain.grid.type === 'latband'
+					? (GridFactory.create(concreteDomain.grid, null) as LatBandGrid)
+					: undefined
 		};
 	} catch (error) {
 		if (error instanceof Error && error.name === 'AbortError') throw error;
