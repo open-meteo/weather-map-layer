@@ -29,6 +29,7 @@
  */
 import { isSeamlessDomain } from '../domain-helpers';
 import { GridFactory } from '../grids/index';
+import type { LatBandGrid } from '../grids/latband/latband';
 import { defaultOmProtocolSettings } from '../om-protocol';
 import { boundsIncluded } from '../utils/bounds';
 import { createClippingTester, resolveClippingOptions } from '../utils/clipping';
@@ -49,6 +50,8 @@ import { loadOmUrl } from './data';
 import { downsampleRegular, downsampleVectorGrid } from './downsample';
 import { computeGridUniforms } from './grid-uniforms';
 import type { GpuGridUniforms } from './grid-uniforms';
+import { latbandRanges } from './latband-mesh';
+import type { LatBandMeshDraw } from './latband-mesh';
 import { ParticleSystem, ZOOM_SPEED_FROM } from './particles';
 import type { GpuParticleConfig, ParticleFieldLayer } from './particles';
 import { WeatherGpuRenderer } from './renderer';
@@ -61,6 +64,7 @@ import type {
 } from './renderer';
 import { activeSeamlessLayers, loadSeamlessLayer } from './seamless-data';
 import type { GpuSeamlessLayerData } from './seamless-data';
+import { latbandSmooth } from './shader-source';
 import { SurfaceTarget } from './surface-target';
 import { TerrainElevationBuilder } from './terrain-elevation';
 import type { GpuElevationMap, TerrainSource } from './terrain-elevation';
@@ -77,6 +81,11 @@ import type {
 	SeamlessDomain,
 	SeamlessLayer
 } from '../types';
+
+// The centre spacing in screen pixels from which a native ICON grid's smooth
+// methods draw their cubic patch. Below it the patch is smaller than the
+// pixels that would show it, and linear costs a third of the lookups.
+const MESH_SMOOTH_MIN_CELL_PX = 2;
 
 export interface WeatherGpuLayerOptions {
 	id?: string;
@@ -122,6 +131,8 @@ interface PlainFrame extends RenderStyle {
 	/** Wind directions of the data, for the particle pass's u/v derivation. */
 	directions?: Float32Array;
 	gridUniforms: GpuGridUniforms;
+	/** A native ICON grid, drawn as its mesh (gridKind 'latband'). */
+	latband?: LatBandGrid;
 	/** Identity of the grid geometry; temporal blending requires equal signatures. */
 	gridSignature: string;
 	halfQuantum: number;
@@ -597,6 +608,12 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		}
 
 		const gridUniforms = computeGridUniforms(loaded.domain.grid, loaded.ranges);
+		// A native ICON grid draws its mesh (latband-mesh.ts).
+		const loadedGrid = loaded.domain.grid;
+		const latband =
+			loadedGrid.type === 'latband'
+				? (GridFactory.create(loadedGrid, null) as LatBandGrid)
+				: undefined;
 		// Temporal blending mixes raw data values, so it is only meaningful across
 		// timesteps of the *same* variable on the same grid — a variable or domain
 		// switch must swap instantly, not morph temperatures into cloud cover.
@@ -644,6 +661,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			values,
 			directions,
 			gridUniforms,
+			latband,
 			gridSignature,
 			interpolation: renderOptions.interpolation,
 			colorScale: renderOptions.colorScale,
@@ -788,7 +806,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		grid: GridData,
 		gridUniforms: GpuGridUniforms
 	): [number, number] | undefined {
-		if (gridUniforms.gridKind === 'gaussian') return undefined;
+		if (gridUniforms.gridKind === 'gaussian' || gridUniforms.gridKind === 'latband')
+			return undefined;
 		const full = computeGridUniforms(grid, null);
 		return [full.originX, full.originY];
 	}
@@ -1034,8 +1053,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		const g = frame.gridUniforms;
 		// Regular and projected grids are both rectangular lattices over their
 		// own axes, so one box downsample covers them; gaussian rows differ in
-		// length and keep the resolution-faded full-res pass instead.
-		if (g.gridKind === 'gaussian') return undefined;
+		// length and keep the resolution-faded full-res pass instead, like the
+		// native ICON cells (a mesh, no lattice).
+		if (g.gridKind === 'gaussian' || g.gridKind === 'latband') return undefined;
 		const cellPx = this.cellPxOf(g);
 		if (cellPx >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX) return undefined;
 
@@ -1349,7 +1369,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				layers: [
 					{
 						gridUniforms: g,
-						valuesTexture: renderer.getValueTexture(frame.values, g.nx, g.ny, frame.stateKey)
+						valuesTexture: renderer.getValueTexture(frame.values, g.nx, g.ny, frame.stateKey),
+						mesh: frame.latband && this.latbandMeshDraw(frame.latband, frame.interpolation)
 					}
 				],
 				interpolation: frame.interpolation,
@@ -1360,7 +1381,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				opacity: this.drawRaster ? opacity : 0,
 				clipBounds: frame.clipBounds,
 				clipMask,
-				worldOffsets: this.worldOffsets(projection),
+				worldOffsets: frame.latband
+					? this.meshWorldOffsets(projection)
+					: this.worldOffsets(projection),
 				contours
 			});
 		}
@@ -1503,7 +1526,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 
 	/** The particle pass's field layer for a plain frame. */
 	private plainParticleLayers(frame: PlainFrame): ParticleFieldLayer[] {
-		if (!this.particles || !frame.directions) return [];
+		// The update pass samples the field at the particles; a native ICON
+		// grid only draws as a mesh, so it has no particles (yet).
+		if (!this.particles || frame.gridUniforms.gridKind === 'latband') return [];
+		if (!frame.directions) return [];
 		return [
 			this.particleFieldOf(
 				frame.values,
@@ -2165,6 +2191,44 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			data ? { status: 'loaded', data, from: fromData ?? undefined } : { status: 'skipped' }
 		);
 		this.map?.triggerRepaint();
+	}
+
+	/** A native ICON grid's mesh and its polygons around the current view. */
+	private latbandMeshDraw(grid: LatBandGrid, interpolation: InterpolationMethod): LatBandMeshDraw {
+		const map = this.map!;
+		const bounds = map.getBounds();
+		// the mean centre spacing in screen pixels, at the middle of the view
+		const worldPx = 512 * 2 ** map.getZoom();
+		const cosLat = Math.cos((map.getCenter().lat * Math.PI) / 180);
+		const cellPx = (grid.spacing * worldPx) / (2 * Math.PI) / Math.max(cosLat, 1e-6);
+		return {
+			triangulation: grid.triangulation,
+			ranges: latbandRanges(grid, [
+				bounds.getWest(),
+				bounds.getSouth(),
+				bounds.getEast(),
+				bounds.getNorth()
+			]),
+			neighbours:
+				latbandSmooth(interpolation) && cellPx >= MESH_SMOOTH_MIN_CELL_PX
+					? grid.cellNeighbours
+					: undefined
+		};
+	}
+
+	/**
+	 * World copies of a native ICON mesh. Its triangles lie in the base world
+	 * except those across the antimeridian, which reach just past either edge,
+	 * so a copy draws while the view is within a sliver of it.
+	 */
+	private meshWorldOffsets(projection: GpuDrawOptions['projection']): number[] {
+		if (projection.data.projectionTransition > 0) return [0];
+		const { minX, maxX } = this.viewMercatorBounds();
+		const offsets: number[] = [];
+		for (let world = Math.floor(minX - 0.001); world <= Math.floor(maxX + 0.001); world++) {
+			offsets.push(world);
+		}
+		return offsets;
 	}
 
 	/**

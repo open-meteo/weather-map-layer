@@ -27,7 +27,11 @@ import type { InterpolationMethod } from '../types';
 export const MISSING_SENTINEL = 3.0e38;
 
 export interface LayerShaderSpec {
-	gridKind: 'regular' | 'projected' | 'gaussian';
+	/**
+	 * 'latband' (a native ICON grid) is not looked up per pixel but drawn as a
+	 * mesh of its cell centres (latbandVertexSource); single layer only.
+	 */
+	gridKind: 'regular' | 'projected' | 'gaussian' | 'latband';
 	projectionName?:
 		| 'StereographicProjection'
 		| 'RotatedLatLonProjection'
@@ -109,6 +113,357 @@ ${shaderData.vertexShaderPrelude}
 ${shaderData.define}
 ${projectPointSource(elevated)}
 ${VERTEX_BODY}`;
+
+// A native ICON grid's mesh (latband-mesh.ts), drawn without attributes in
+// ranges of polygons, each a fan of triangles around its centre: vertex
+// gl_VertexID is corner (gl_VertexID % 3) of the fan triangle
+// (gl_VertexID % 18) / 3 of polygon u_polygonOffset + gl_VertexID / 18, the
+// centre first, then two neighbouring cells of the ring. What a triangle
+// carries to its fragments (flat) is computed on its last corner only, the
+// one flat shading takes it from: the values of the centre (the mean of the
+// ring) and of the two cells, and for the smooth methods the cubic patch over
+// them (LatBandGrid.rasterise does the same on the CPU).
+const latbandVertexBody = (smooth: boolean): string => `
+precision highp int;
+// Samplers default to lowp in the vertex stage too: positions and values
+// read through them would lose their precision and the missing-value marker.
+precision highp sampler2D;
+precision highp usampler2D;
+// The cells of every polygon's ring, six per polygon and four to a texel,
+// 0xffffffff past a ring's last.
+uniform usampler2D u_meshPolygons;
+// Mercator x and y: per polygon of its centre, per cell of the cell's.
+uniform sampler2D u_meshCentres;
+uniform sampler2D u_meshPoints;${
+	smooth
+		? `
+// The up to three cells next to every cell, three per cell and four to a
+// texel, 0xffffffff past the last.
+uniform usampler2D u_meshNeighbours;
+// 0 while cells are too small on screen for a smooth patch to show: linear.
+uniform float u_meshSmooth;`
+		: ''
+}
+// Texels per row of the mesh textures.
+uniform int u_meshWidth;
+uniform int u_polygonOffset;
+// Cell values in model order, rows of u_valuesWidth texels: the current and
+// the previous timestep (same cells, so the temporal blend needs no lookup).
+uniform sampler2D u_values0;
+uniform sampler2D u_valuesPrev;
+uniform int u_valuesWidth;
+uniform float u_mix;
+
+out vec2 v_mercator;
+// Weights of the centre and the two cells.
+out vec3 v_bary;
+// Positions of the two cells, for the nearest one.
+flat out vec4 v_corners;
+// Values of the centre and the two cells.
+flat out vec3 v_fan;
+flat out vec3 v_fanPrev;${
+	smooth
+		? `
+// The cubic patch: the control points along the edges leaving the centre
+// (to a, to b) and cell a (to the centre, to b), then those leaving cell b
+// and the middle one, and the range of the ring's values it is held within
+// (low above high: no patch, linear).
+flat out vec4 v_patchA;
+flat out vec3 v_patchB;
+flat out vec2 v_range;
+flat out vec4 v_patchAPrev;
+flat out vec3 v_patchBPrev;
+flat out vec2 v_rangePrev;`
+		: ''
+}
+
+const uint NO_CELL = 0xffffffffu;
+const float NO_VALUE = 3.0e38;
+
+ivec2 texelOf(int i, int width) {
+	return ivec2(i % width, i / width);
+}
+
+// The copy of a cell's position nearest mercator x: a polygon across the
+// antimeridian stays whole.
+vec2 pointNear(uint cell, float x) {
+	vec2 p = texelFetch(u_meshPoints, texelOf(int(cell), u_meshWidth), 0).xy;
+	return vec2(p.x - floor(p.x - x + 0.5), p.y);
+}
+
+float valueOf(sampler2D tex, uint cell) {
+	return texelFetch(tex, texelOf(int(cell), u_valuesWidth), 0).r;
+}
+
+bool noValue(float v) {
+	return !(abs(v) < 1.0e36);
+}
+${
+	smooth
+		? `
+// The slope of the field at a cell, per unit of mercator: that of the plane
+// through its three neighbours (through the cell and two of them where one
+// is missing), shortened until it stays within the neighbours' values halfway
+// to each of them.
+vec2 slopeAt(sampler2D tex, uint cell, vec2 p0, float v0) {
+	int first = 3 * int(cell);
+	uvec4 q0 = texelFetch(u_meshNeighbours, texelOf(first >> 2, u_meshWidth), 0);
+	uvec4 q1 = texelFetch(u_meshNeighbours, texelOf((first >> 2) + 1, u_meshWidth), 0);
+	int at = first & 3;
+	uvec3 others = at == 0 ? q0.xyz : (at == 1 ? q0.yzw : (at == 2 ? uvec3(q0.zw, q1.x) : uvec3(q0.w, q1.xy)));
+	vec2 ps[3];
+	float vs[3];
+	int n = 0;
+	for (int j = 0; j < 3; j++) {
+		uint other = others[j];
+		if (other == NO_CELL) break;
+		float value = valueOf(tex, other);
+		if (noValue(value)) continue;
+		ps[n] = pointNear(other, p0.x);
+		vs[n] = value;
+		n++;
+	}
+	if (n < 2) return vec2(0.0);
+	if (n == 2) {
+		ps[2] = p0;
+		vs[2] = v0;
+	}
+	vec2 u = ps[1] - ps[0];
+	vec2 w = ps[2] - ps[0];
+	float det = u.x * w.y - u.y * w.x;
+	if (det == 0.0) return vec2(0.0);
+	vec2 g = vec2(
+		(vs[1] - vs[0]) * w.y - (vs[2] - vs[0]) * u.y,
+		(vs[2] - vs[0]) * u.x - (vs[1] - vs[0]) * w.x
+	) / det;
+	float low = min(min(v0, vs[0]), min(vs[1], vs[2]));
+	float high = max(max(v0, vs[0]), max(vs[1], vs[2]));
+	float keep = 1.0;
+	for (int j = 0; j < n; j++) {
+		float rise = dot(g, ps[j] - p0) / 2.0;
+		if (rise > 0.0) keep = min(keep, (high - v0) / rise);
+		else if (rise < 0.0) keep = min(keep, (low - v0) / rise);
+	}
+	return g * keep;
+}
+`
+		: ''
+}
+// What fan triangle 'sector' of a polygon carries, for one timestep.
+void fanOf(
+	sampler2D tex, uint ring[6], int count, int sector, vec2 c,
+	out vec3 fan${smooth ? ', out vec4 patchA, out vec3 patchB, out vec2 range' : ''}
+) {
+	float vs[6];
+	float sum = 0.0;
+	float valued = 0.0;
+	float low = NO_VALUE;
+	float high = -NO_VALUE;
+	for (int i = 0; i < count; i++) {
+		vs[i] = valueOf(tex, ring[i]);
+		if (noValue(vs[i])) continue;
+		sum += vs[i];
+		valued += 1.0;
+		low = min(low, vs[i]);
+		high = max(high, vs[i]);
+	}
+	int next = sector + 1 == count ? 0 : sector + 1;
+	// the centre carries the mean of the cells with a value
+	float vc = valued >= 2.0 ? sum / valued : NO_VALUE;
+	float va = vs[sector];
+	float vb = vs[next];
+	fan = vec3(vc, va, vb);${
+		smooth
+			? `
+	patchA = vec4(0.0);
+	patchB = vec3(0.0);
+	range = vec2(1.0, 0.0);
+	if (u_meshSmooth < 0.5 || noValue(vc) || noValue(va) || noValue(vb)) return;
+	vec2 ps[6];
+	for (int i = 0; i < count; i++) ps[i] = pointNear(ring[i], c.x);
+	// the centre's slope: the area-weighted mean of the fan's linear triangles
+	vec2 gc = vec2(0.0);
+	float area = 0.0;
+	for (int k = 0; k < count; k++) {
+		int n = k + 1 == count ? 0 : k + 1;
+		if (noValue(vs[k]) || noValue(vs[n])) continue;
+		vec2 u = ps[k] - c;
+		vec2 w = ps[n] - c;
+		float det = u.x * w.y - u.y * w.x;
+		if (det == 0.0) continue;
+		gc += sign(det) * vec2(
+			(vs[k] - vc) * w.y - (vs[n] - vc) * u.y,
+			(vs[n] - vc) * u.x - (vs[k] - vc) * w.x
+		);
+		area += abs(det);
+	}
+	if (area > 0.0) gc /= area;
+	vec2 a = ps[sector];
+	vec2 b = ps[next];
+	vec2 ga = slopeAt(tex, ring[sector], a, va);
+	vec2 gb = slopeAt(tex, ring[next], b, vb);
+	// Bezier control points: a corner's value plus a third of its slope along
+	// each edge leaving it, and a middle point that keeps a quadratic exact
+	float c01 = vc + dot(gc, a - c) / 3.0;
+	float c02 = vc + dot(gc, b - c) / 3.0;
+	float c10 = va + dot(ga, c - a) / 3.0;
+	float c12 = va + dot(ga, b - a) / 3.0;
+	float c20 = vb + dot(gb, c - b) / 3.0;
+	float c21 = vb + dot(gb, a - b) / 3.0;
+	patchA = vec4(c01, c02, c10, c12);
+	patchB = vec3(c20, c21, (c01 + c02 + c10 + c12 + c20 + c21) / 4.0 - (vc + va + vb) / 6.0);
+	range = vec2(low, high);`
+			: ''
+	}
+}
+
+void main() {
+	int polygon = u_polygonOffset + gl_VertexID / 18;
+	int sector = (gl_VertexID % 18) / 3;
+	int corner = gl_VertexID % 3;
+	// six cells from two texels of four: they start at the first or the third
+	int first = 6 * polygon;
+	uvec4 q0 = texelFetch(u_meshPolygons, texelOf(first >> 2, u_meshWidth), 0);
+	uvec4 q1 = texelFetch(u_meshPolygons, texelOf((first >> 2) + 1, u_meshWidth), 0);
+	uint ring[6];
+	if ((first & 2) == 0) ring = uint[6](q0.x, q0.y, q0.z, q0.w, q1.x, q1.y);
+	else ring = uint[6](q0.z, q0.w, q1.x, q1.y, q1.z, q1.w);
+	int count = 6;
+	while (count > 0 && ring[count - 1] == NO_CELL) count--;
+
+	v_mercator = vec2(0.0);
+	v_bary = vec3(0.0);
+	v_corners = vec4(0.0);
+	v_fan = vec3(NO_VALUE);
+	v_fanPrev = vec3(NO_VALUE);${
+		smooth
+			? `
+	v_patchA = vec4(0.0);
+	v_patchB = vec3(0.0);
+	v_range = vec2(1.0, 0.0);
+	v_patchAPrev = vec4(0.0);
+	v_patchBPrev = vec3(0.0);
+	v_rangePrev = vec2(1.0, 0.0);`
+			: ''
+	}
+	// a polygon of fewer cells has fewer fan triangles: the rest collapse
+	if (sector >= count) {
+		gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+		return;
+	}
+	int next = sector + 1 == count ? 0 : sector + 1;
+	vec2 c = texelFetch(u_meshCentres, texelOf(polygon, u_meshWidth), 0).xy;
+	vec2 a = pointNear(ring[sector], c.x);
+	vec2 b = pointNear(ring[next], c.x);
+	v_bary = vec3(corner == 0 ? 1.0 : 0.0, corner == 1 ? 1.0 : 0.0, corner == 2 ? 1.0 : 0.0);
+	vec2 pos = corner == 0 ? c : (corner == 1 ? a : b);
+	v_mercator = pos;
+	// Over terrain the corners sit on the drawn surface (the depth pre-pass),
+	// depth-tested against it like the arrows; flat maps just project.
+	gl_Position = projectSurfacePoint(vec2(pos.x + u_worldOffset, pos.y));
+	if (corner != 2) return;
+
+	v_corners = vec4(a, b);
+	vec3 fan;${
+		smooth
+			? `
+	vec4 patchA;
+	vec3 patchB;
+	vec2 range;
+	fanOf(u_values0, ring, count, sector, c, fan, patchA, patchB, range);
+	v_fan = fan;
+	v_patchA = patchA;
+	v_patchB = patchB;
+	v_range = range;
+	if (u_mix < 1.0) fanOf(u_valuesPrev, ring, count, sector, c, fan, patchA, patchB, range);
+	v_fanPrev = fan;
+	v_patchAPrev = patchA;
+	v_patchBPrev = patchB;
+	v_rangePrev = range;`
+			: `
+	fanOf(u_values0, ring, count, sector, c, fan);
+	v_fan = fan;
+	if (u_mix < 1.0) fanOf(u_valuesPrev, ring, count, sector, c, fan);
+	v_fanPrev = fan;`
+	}
+}
+`;
+
+/** Whether a method draws the cubic patch (see latbandVertexBody). */
+export const latbandSmooth = (interpolation: InterpolationMethod): boolean =>
+	interpolation !== 'nearest' && interpolation !== 'linear';
+
+/** Vertex shader of a native ICON grid's mesh (see latbandVertexBody). */
+export const latbandVertexSource = (
+	shaderData: ProjectionShaderData,
+	elevated = false,
+	smooth = false
+): string =>
+	`#version 300 es
+${shaderData.vertexShaderPrelude}
+${shaderData.define}
+${projectPointSource(elevated)}
+${latbandVertexBody(smooth)}`;
+
+/** The arguments of latbandValue for the current or the previous timestep. */
+const latbandArguments = (interpolation: InterpolationMethod, suffix: string): string =>
+	`v_fan${suffix}` +
+	(latbandSmooth(interpolation) ? `, v_patchA${suffix}, v_patchB${suffix}, v_range${suffix}` : '');
+
+/**
+ * The fragment side of a native ICON grid's mesh: the value at the fragment
+ * with the CPU tile path's rules (LatBandGrid). 'nearest' is the closer of
+ * the fan triangle's two cells: a polygon's cells lie on one circle around
+ * its centre, so between two of them no other cell is nearer. 'linear'
+ * interpolates between the centre and the two cells, the other methods along
+ * the cubic patch held within the ring's values, and all fall back to the
+ * nearer cell where a value is missing. Every point of a polygon lies within
+ * the acceptance radius of a cell (see triangulation.ts), so no distance
+ * check is needed.
+ */
+const latbandValueSource = (interpolation: InterpolationMethod): string => `
+in vec3 v_bary;
+flat in vec4 v_corners;
+flat in vec3 v_fan;
+flat in vec3 v_fanPrev;${
+	latbandSmooth(interpolation)
+		? `
+flat in vec4 v_patchA;
+flat in vec3 v_patchB;
+flat in vec2 v_range;
+flat in vec4 v_patchAPrev;
+flat in vec3 v_patchBPrev;
+flat in vec2 v_rangePrev;`
+		: ''
+}
+
+float latbandValue(vec3 fan${latbandSmooth(interpolation) ? ', vec4 patchA, vec3 patchB, vec2 range' : ''}) {
+	vec2 da = v_mercator - v_corners.xy;
+	vec2 db = v_mercator - v_corners.zw;
+	float nearest = dot(da, da) <= dot(db, db) ? fan.y : fan.z;${
+		interpolation === 'nearest'
+			? ''
+			: `
+	if (isMissing(fan.x) || isMissing(fan.y) || isMissing(fan.z)) return nearest;${
+		latbandSmooth(interpolation)
+			? `
+	if (range.x <= range.y) {
+		vec3 l = v_bary;
+		vec3 l2 = l * l;
+		float value = dot(fan, l2 * l)
+			+ 3.0 * (patchA.x * l2.x * l.y + patchA.y * l2.x * l.z
+				+ patchA.z * l2.y * l.x + patchA.w * l2.y * l.z
+				+ patchB.x * l2.z * l.x + patchB.y * l2.z * l.y)
+			+ 6.0 * patchB.z * l.x * l.y * l.z;
+		return clamp(value, range.x, range.y);
+	}`
+			: ''
+	}
+	return dot(v_bary, fan);`
+	}
+	return nearest;
+}
+`;
 
 // ─── Shared building blocks ──────────────────────────────────────────────────
 
@@ -859,6 +1214,8 @@ ${vectorLines.join('\n')}
 export const fragmentSource = (spec: FragmentShaderSpec): string => {
 	const layers = spec.layers;
 	const single = layers.length === 1;
+	// A native ICON grid's value comes from its mesh's fan triangle, not a lookup.
+	const latband = layers[0].gridKind === 'latband';
 
 	const parts: string[] = [
 		'#version 300 es',
@@ -869,17 +1226,23 @@ export const fragmentSource = (spec: FragmentShaderSpec): string => {
 		// from R32F textures to a finite value that then colours as scale min/max.
 		'precision highp sampler2D;'
 	];
-	parts.push(samplingSource(spec));
+	parts.push(latband ? COMMON : samplingSource(spec));
 
 	// In-shader temporal blend between two timesteps on the same grids.
 	const multiTemporal = !single && spec.temporal === true;
 	const currentArgs = layers.map((_, i) => `, u_values${i}`).join('');
 	const prevArgs = single ? ', u_valuesPrev' : layers.map((_, i) => `, u_valuesPrev${i}`).join('');
+	const currentValue = latband
+		? `latbandValue(${latbandArguments(spec.interpolation, '')})`
+		: `blendedValue(lat, lon${currentArgs})`;
+	const prevValue = latband
+		? `latbandValue(${latbandArguments(spec.interpolation, 'Prev')})`
+		: `blendedValue(lat, lon${prevArgs})`;
 	const temporal =
 		single || multiTemporal
 			? `
 	if (u_mix < 1.0) {
-		float vPrev = blendedValue(lat, lon${prevArgs});
+		float vPrev = ${prevValue};
 		if (!isMissing(value) && !isMissing(vPrev)) {
 			value = mix(vPrev, value, u_mix);
 		} else if (isMissing(value)) {
@@ -889,7 +1252,9 @@ export const fragmentSource = (spec: FragmentShaderSpec): string => {
 			: '';
 
 	const prevUniforms = single
-		? 'uniform sampler2D u_valuesPrev;\nuniform float u_mix; // 0 = previous, 1 = current'
+		? // A mesh reads its previous values in the vertex stage.
+			(latband ? '' : 'uniform sampler2D u_valuesPrev;\n') +
+			'uniform float u_mix; // 0 = previous, 1 = current'
 		: multiTemporal
 			? layers.map((_, i) => `uniform sampler2D u_valuesPrev${i};`).join('\n') +
 				'\nuniform float u_mix; // 0 = previous, 1 = current'
@@ -997,7 +1362,7 @@ uniform vec4 u_clipBounds;
 
 in vec2 v_mercator;
 out vec4 fragColor;
-
+${latband ? latbandValueSource(spec.interpolation) : ''}
 void main() {
 	float lat = mercToLat(v_mercator.y);
 	// The quad carries natural-direction longitudes, so antimeridian-crossing
@@ -1015,7 +1380,7 @@ void main() {
 		return;
 	}
 ${clipMaskCheck}
-	float value = blendedValue(lat, lon${currentArgs});
+	float value = ${currentValue};
 ${temporal}
 ${spec.contours ? '	// Sampled before the divergent return below, so quad derivatives are valid\n	float contourVW = fwidth(value);' : ''}
 	if (isMissing(value)) {

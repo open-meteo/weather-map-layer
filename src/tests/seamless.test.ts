@@ -121,7 +121,7 @@ const makeRegularDomain = (
 	model_interval: '3_hourly'
 });
 
-/** Concrete domain trio mirroring the real DWD ICON seamless stack. */
+/** Concrete domain trio: a global base with two nested regional layers. */
 const GLOBAL_DOMAIN = makeRegularDomain('test_global', {
 	nx: 20,
 	ny: 20,

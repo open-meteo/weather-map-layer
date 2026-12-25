@@ -50,6 +50,7 @@
 		"lint": "prettier --check . && eslint .",
 		"generate:colorscales": "tsx scripts/generate-colorscales.ts && prettier --write src/utils/color-scales.ts",
 		"generate:footprints": "tsx scripts/generate-domain-footprints.ts && prettier --write src/domain-footprints.ts",
+		"generate:native-grids": "tsx scripts/generate-native-grids.ts",
 		"watch:colorscales": "npm-watch generate:colorscales",
 		"build": "vite build",
 		"prepare": "npm run build",
@@ -85,6 +86,7 @@
 		"@mapbox/tilebelt": "^2.0.3",
 		"@mapbox/vector-tile": "^3.0.0",
 		"@openmeteo/file-reader": "0.1.0-alpha.1",
+		"delaunator": "^5.1.0",
 		"maplibre-gl": "^6.5.0",
 		"pbf": "^5.1.0",
 		"point-in-polygon-hao": "^1.2.4"

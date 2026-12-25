@@ -23,17 +23,6 @@ export const domainGroups = [
 
 // Grids of the base (last) layer of each seamless composite, shared with the
 // concrete domain entry so the composite's `grid` cannot drift from it.
-const DWD_ICON_GRID: GridData = {
-	type: 'regular',
-	nx: 2879,
-	ny: 1441,
-	latMin: -90,
-	lonMin: -180,
-	dx: 0.125,
-	dy: 0.125,
-	zoom: 1
-};
-
 const NCEP_GFS025_GRID: GridData = {
 	type: 'regular',
 	nx: 1440,
@@ -140,6 +129,57 @@ const CHMI_ALADIN_CENTRAL_EUROPE_2KM_GRID: GridData = {
 	}
 };
 
+// Native ICON grids: the icosahedral meshes the models run on, in DWD's cell
+// order, shared by every domain written on the same mesh. Their cells are
+// located through their centres, one file per grid on the static assets host
+// (written by scripts/generate-native-grids.ts, named after DWD's grid number).
+const NATIVE_GRIDS = 'https://static-assets.open-meteo.com/map-assets/native-grids/v1';
+
+// DWD grid 26 (R3B07, 13 km)
+const DWD_ICON_GLOBAL_NATIVE_GRID: GridData = {
+	type: 'latband',
+	nx: 2949120,
+	ny: 1,
+	geometry: `${NATIVE_GRIDS}/icon-grid-0026.bin`,
+	zoom: 1
+};
+
+// DWD grid 39 (R2B07, 20 km)
+const DWD_ICON_GLOBAL_EPS_NATIVE_GRID: GridData = {
+	type: 'latband',
+	nx: 1310720,
+	ny: 1,
+	geometry: `${NATIVE_GRIDS}/icon-grid-0039.bin`,
+	zoom: 1
+};
+
+// DWD grid 62 (R3B08, 6.6 km)
+const DWD_ICON_EU_NATIVE_GRID: GridData = {
+	type: 'latband',
+	nx: 768608,
+	ny: 1,
+	geometry: `${NATIVE_GRIDS}/icon-grid-0062.bin`,
+	zoom: 3.2
+};
+
+// DWD grid 63 (R2B08, 10 km)
+const DWD_ICON_EU_EPS_NATIVE_GRID: GridData = {
+	type: 'latband',
+	nx: 342428,
+	ny: 1,
+	geometry: `${NATIVE_GRIDS}/icon-grid-0063.bin`,
+	zoom: 3.2
+};
+
+// DWD grid 47 (2 km)
+const DWD_ICON_D2_NATIVE_GRID: GridData = {
+	type: 'latband',
+	nx: 542040,
+	ny: 1,
+	geometry: `${NATIVE_GRIDS}/icon-grid-0047.bin`,
+	zoom: 5.2
+};
+
 // -------------------------------------------------------------------------
 // Seamless composite domains
 // -------------------------------------------------------------------------
@@ -150,33 +190,6 @@ const CHMI_ALADIN_CENTRAL_EUROPE_2KM_GRID: GridData = {
 // denser cadence never adds steps or runs the base does not have.
 
 const seamlessDomains: SeamlessDomain[] = [
-	/**
-	 * DWD ICON Seamless
-	 *
-	 * Automatically selects the best-available DWD model for the current zoom
-	 * level, falling back to the coarser one outside its data:
-	 *   zoom 0+  → dwd_icon   (global, 0.125°)
-	 *   zoom 2+  → dwd_icon_eu (Europe, 0.0625°)
-	 *   zoom 3+  → dwd_icon_d2 (Germany, 0.02°)
-	 *
-	 * The URL format is identical to a regular domain – just replace the domain
-	 * name segment with 'dwd_icon_seamless':
-	 *   om://…/data_spatial/dwd_icon_seamless/…/…om?variable=…
-	 */
-	{
-		type: 'seamless',
-		value: 'dwd_icon_seamless',
-		label: 'DWD ICON Seamless',
-		grid: DWD_ICON_GRID,
-		time_interval: 'hourly',
-		model_interval: '6_hourly',
-		layers: [
-			{ domainValue: 'dwd_icon_d2', minZoom: 3, maxForecastHours: 48 },
-			{ domainValue: 'dwd_icon_eu', minZoom: 2, maxForecastHours: 120 },
-			{ domainValue: 'dwd_icon', minZoom: 0 }
-		]
-	},
-
 	/**
 	 * NCEP GFS + RRFS Seamless
 	 *
@@ -485,61 +498,54 @@ export const domainOptions: Array<Domain> = [
 
 	// DWD
 	{
-		value: 'dwd_icon',
+		value: 'dwd_icon_global_native',
 		label: 'DWD ICON',
-		grid: DWD_ICON_GRID,
+		grid: DWD_ICON_GLOBAL_NATIVE_GRID,
 		time_interval: 'hourly',
 		model_interval: '6_hourly'
 	},
 	{
-		value: 'dwd_icon_eu',
+		value: 'dwd_aicon_global_native',
+		label: 'DWD AICON',
+		grid: DWD_ICON_GLOBAL_NATIVE_GRID,
+		time_interval: '3_hourly',
+		model_interval: '6_hourly'
+	},
+	{
+		value: 'dwd_icon_eu_native',
 		label: 'DWD ICON EU',
-		grid: {
-			type: 'regular',
-			nx: 1377,
-			ny: 657,
-			latMin: 29.5,
-			lonMin: -23.5,
-			dx: 0.0625,
-			dy: 0.0625,
-			zoom: 3.2
-		},
+		grid: DWD_ICON_EU_NATIVE_GRID,
 		time_interval: 'hourly',
 		model_interval: '3_hourly'
 	},
 	{
-		value: 'dwd_icon_d2',
+		value: 'dwd_icon_d2_native',
 		label: 'DWD ICON D2',
-		grid: {
-			type: 'regular',
-			nx: 1215,
-			ny: 746,
-			latMin: 43.18,
-			lonMin: -3.94,
-			dx: 0.02,
-			dy: 0.02,
-			zoom: 5.2
-		},
+		grid: DWD_ICON_D2_NATIVE_GRID,
 		time_interval: 'hourly',
 		model_interval: '3_hourly'
 	},
-	// Not availabe yet
-	// {
-	// 	value: 'dwd_icon_d2_15min',
-	// 	label: 'DWD ICON D2 15min',
-	// 	grid: {
-	// 		type: 'regular',
-	// 		nx: 1215,
-	// 		ny: 746,
-	// 		latMin: 43.18,
-	// 		lonMin: -3.94,
-	// 		dx: 0.02,
-	// 		dy: 0.02,
-	// 		zoom: 5.2
-	// 	},
-	// 	time_interval: '15_minute',
-	// 	model_interval: '3_hourly'
-	// },
+	{
+		value: 'dwd_icon_d2_native_15min',
+		label: 'DWD ICON D2 15min',
+		grid: DWD_ICON_D2_NATIVE_GRID,
+		time_interval: '15_minute',
+		model_interval: '3_hourly'
+	},
+	{
+		value: 'dwd_icon_d2_ruc_native',
+		label: 'DWD ICON D2 RUC',
+		grid: DWD_ICON_D2_NATIVE_GRID,
+		time_interval: 'hourly',
+		model_interval: 'hourly'
+	},
+	{
+		value: 'dwd_icon_d2_ruc_native_15min',
+		label: 'DWD ICON D2 RUC 15min',
+		grid: DWD_ICON_D2_NATIVE_GRID,
+		time_interval: '15_minute',
+		model_interval: 'hourly'
+	},
 	{
 		value: 'dwd_gwam',
 		label: 'DWD GWAM',
@@ -573,52 +579,25 @@ export const domainOptions: Array<Domain> = [
 		model_interval: '12_hourly'
 	},
 	{
-		value: 'dwd_icon_eps',
+		value: 'dwd_icon_global_eps_native',
 		label: 'DWD ICON EPS',
-		grid: {
-			type: 'regular',
-			nx: 1439,
-			ny: 721,
-			latMin: -90,
-			lonMin: -180,
-			dx: 0.25,
-			dy: 0.25,
-			zoom: 1
-		},
+		grid: DWD_ICON_GLOBAL_EPS_NATIVE_GRID,
 		time_interval: 'hourly',
 		model_interval: '12_hourly'
 	},
 	{
-		value: 'dwd_icon_eu_eps',
+		value: 'dwd_icon_eu_eps_native',
 		label: 'DWD ICON EU EPS',
-		grid: {
-			type: 'regular',
-			nx: 689,
-			ny: 329,
-			latMin: 29.5,
-			lonMin: -23.5,
-			dx: 0.125,
-			dy: 0.125,
-			zoom: 3.2
-		},
+		grid: DWD_ICON_EU_EPS_NATIVE_GRID,
 		time_interval: 'hourly',
 		model_interval: '6_hourly'
 	},
 	{
-		value: 'dwd_icon_d2_eps',
+		value: 'dwd_icon_d2_eps_native',
 		label: 'DWD ICON D2 EPS',
-		grid: {
-			type: 'regular',
-			nx: 1214, // Note: -1px difference to use the same weights as official
-			ny: 745, // Note: -1px difference to use the same weights as official
-			latMin: 43.18,
-			lonMin: -3.94,
-			dx: 0.02,
-			dy: 0.02,
-			zoom: 5.2
-		},
+		grid: DWD_ICON_D2_NATIVE_GRID,
 		time_interval: 'hourly',
-		model_interval: '6_hourly'
+		model_interval: '3_hourly'
 	},
 
 	// GFS

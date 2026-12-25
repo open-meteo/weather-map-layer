@@ -1,7 +1,16 @@
 // @ts-expect-error worker import
 import tileWorkerUrl from './worker?worker&url';
 
-import { TilePromise, TileRequest, TileResult, WorkerResponse } from './types';
+import type {
+	GridGeometry,
+	TilePromise,
+	TileRequest,
+	TileResult,
+	WorkerGeometryRequest,
+	WorkerResponse,
+	WorkerTriangulateRequest,
+	WorkerTriangulateResponse
+} from './types';
 
 /**
  * The tile worker ships as its own file next to the module, so it is cached
@@ -19,9 +28,27 @@ const createTileWorker = (): Worker => {
 	return new Worker(URL.createObjectURL(shim));
 };
 
+// Workers a grid's geometry is copied to where it cannot be shared (a page
+// that is not cross-origin isolated has no SharedArrayBuffer). Every copy is
+// the whole index and mesh, 125 MB for the global ICON grid, so only these
+// few workers get one and render the grid's tiles.
+const COPIED_GEOMETRY_WORKERS = 2;
+
 export class WorkerPool {
 	private workers: Worker[] = [];
 	private nextWorker = 0;
+	private readonly sharedKeys = new Set<string>();
+	/** Geometries that went out as copies (see COPIED_GEOMETRY_WORKERS). */
+	private readonly copiedKeys = new Set<string>();
+	private nextTriangulation = 0;
+	private pendingTriangulations = new Map<
+		string,
+		{
+			resolve: (geometry: GridGeometry) => void;
+			reject: (error: Error) => void;
+			worker: Worker;
+		}
+	>();
 	/** Stores pending tile requests by key to avoid duplicate requests for the same tile */
 	private pendingRequests = new Map<
 		string,
@@ -47,7 +74,53 @@ export class WorkerPool {
 		}
 	}
 
+	/**
+	 * Hands a grid's geometry to the workers once, and once more when its
+	 * cells' neighbours have been built since (see GridFactory.sharedGeometry):
+	 * to every worker where it is shared memory, to a few where it has to be
+	 * copied. Messages are delivered in order, so geometry shared before a tile
+	 * request is available when the tile renders.
+	 */
+	public share(key: string, geometry: GridGeometry): void {
+		// Only shared memory goes out again: a copy would repeat the whole geometry
+		const again =
+			geometry.triangulation.cellNeighbours && !(geometry.buffer instanceof ArrayBuffer);
+		const shared = again ? `${key}#neighbours` : key;
+		if (this.sharedKeys.has(shared)) return;
+		this.sharedKeys.add(shared).add(key);
+		const message: WorkerGeometryRequest = { type: 'geometry', key, geometry };
+		const copied = geometry.buffer instanceof ArrayBuffer;
+		if (copied) this.copiedKeys.add(key);
+		const workers = copied ? this.workers.slice(0, COPIED_GEOMETRY_WORKERS) : this.workers;
+		for (const worker of workers) worker.postMessage(message);
+	}
+
+	/**
+	 * Builds a grid's geometry from its cell centres file (buildGeometry) in a
+	 * worker, where the seconds a global grid takes do not block the page. The
+	 * file is handed over, and the result lives in SharedArrayBuffers where
+	 * available, so sharing it costs no copies.
+	 */
+	public buildGeometry(file: ArrayBuffer): Promise<GridGeometry> {
+		const worker = this.getNextWorker();
+		if (!worker) return Promise.reject(new Error('No workers available (likely running in SSR)'));
+		const key = `triangulate:${this.nextTriangulation++}`;
+		return new Promise((resolve, reject) => {
+			this.pendingTriangulations.set(key, { resolve, reject, worker });
+			const message: WorkerTriangulateRequest = { type: 'triangulate', key, file };
+			worker.postMessage(message, [file]);
+		});
+	}
+
 	private handleMessage(message: MessageEvent): void {
+		if (message.data.type === 'triangulated') {
+			const { key, geometry, error } = message.data as WorkerTriangulateResponse;
+			const pending = this.pendingTriangulations.get(key);
+			this.pendingTriangulations.delete(key);
+			if (geometry) pending?.resolve(geometry);
+			else pending?.reject(new Error(`Building the grid geometry failed: ${error}`));
+			return;
+		}
 		const data = message.data as WorkerResponse;
 
 		const pending = this.pendingRequests.get(data.key);
@@ -88,6 +161,11 @@ export class WorkerPool {
 		// never post a response for it. Reject everything pending on that worker
 		// so tiles fail visibly instead of leaving MapLibre waiting forever.
 		const worker = error.target instanceof Worker ? error.target : undefined;
+		for (const [key, pending] of this.pendingTriangulations) {
+			if (worker && pending.worker !== worker) continue;
+			pending.reject(new Error(`Worker error while triangulating: ${error.message}`));
+			this.pendingTriangulations.delete(key);
+		}
 		for (const [key, pending] of this.pendingRequests) {
 			if (worker && pending.worker !== worker) continue;
 			pending.subscribers.forEach(({ reject }) =>
@@ -97,10 +175,11 @@ export class WorkerPool {
 		}
 	}
 
-	public getNextWorker(): Worker | undefined {
+	/** The next worker in turn, of the first `among` where only those can do the work. */
+	public getNextWorker(among = this.workers.length): Worker | undefined {
 		if (this.workers.length === 0) return undefined;
 
-		const worker = this.workers[this.nextWorker];
+		const worker = this.workers[this.nextWorker % Math.min(among, this.workers.length)];
 		this.nextWorker = (this.nextWorker + 1) % this.workers.length;
 		return worker;
 	}
@@ -114,7 +193,11 @@ export class WorkerPool {
 		let pending = this.pendingRequests.get(key);
 
 		if (!pending) {
-			const worker = this.getNextWorker();
+			// A grid whose geometry was copied renders where the copies are
+			const copied = request.layers.some(
+				({ domain }) => domain.grid.type === 'latband' && this.copiedKeys.has(domain.grid.geometry)
+			);
+			const worker = this.getNextWorker(copied ? COPIED_GEOMETRY_WORKERS : undefined);
 			if (!worker) {
 				return Promise.reject(new Error('No workers available (likely running in SSR)'));
 			}
