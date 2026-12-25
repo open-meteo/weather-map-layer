@@ -132,7 +132,8 @@ const CHMI_ALADIN_CENTRAL_EUROPE_2KM_GRID: GridData = {
 // Native ICON grids: the icosahedral meshes the models run on, in DWD's cell
 // order, shared by every domain written on the same mesh. Their cells are
 // located through their centres, one file per grid on the static assets host
-// (written by scripts/generate-native-grids.ts, named after DWD's grid number).
+// (written by scripts/generate-native-grids.ts, named after DWD's grid number),
+// with the mesh those centres form in a second file beside it.
 const NATIVE_GRIDS = 'https://static-assets.open-meteo.com/map-assets/native-grids/v1';
 
 // DWD grid 26 (R3B07, 13 km)
@@ -141,6 +142,7 @@ const DWD_ICON_GLOBAL_NATIVE_GRID: GridData = {
 	nx: 2949120,
 	ny: 1,
 	geometry: `${NATIVE_GRIDS}/icon-grid-0026.bin`,
+	mesh: `${NATIVE_GRIDS}/icon-mesh-0026.bin`,
 	zoom: 1
 };
 
@@ -150,6 +152,7 @@ const DWD_ICON_GLOBAL_EPS_NATIVE_GRID: GridData = {
 	nx: 1310720,
 	ny: 1,
 	geometry: `${NATIVE_GRIDS}/icon-grid-0039.bin`,
+	mesh: `${NATIVE_GRIDS}/icon-mesh-0039.bin`,
 	zoom: 1
 };
 
@@ -160,6 +163,7 @@ const DWD_ICON_EU_NATIVE_GRID: GridData = {
 	ny: 1,
 	geometry: `${NATIVE_GRIDS}/icon-grid-0062.bin`,
 	bounds: [-25.7, 24.7, 64.2, 71.7],
+	mesh: `${NATIVE_GRIDS}/icon-mesh-0062.bin`,
 	zoom: 3.2
 };
 
@@ -170,6 +174,7 @@ const DWD_ICON_EU_EPS_NATIVE_GRID: GridData = {
 	ny: 1,
 	geometry: `${NATIVE_GRIDS}/icon-grid-0063.bin`,
 	bounds: [-25.8, 24.7, 64.3, 71.8],
+	mesh: `${NATIVE_GRIDS}/icon-mesh-0063.bin`,
 	zoom: 3.2
 };
 
@@ -180,6 +185,7 @@ const DWD_ICON_D2_NATIVE_GRID: GridData = {
 	ny: 1,
 	geometry: `${NATIVE_GRIDS}/icon-grid-0047.bin`,
 	bounds: [-4.3, 43.0, 20.7, 58.2],
+	mesh: `${NATIVE_GRIDS}/icon-mesh-0047.bin`,
 	zoom: 5.2
 };
 

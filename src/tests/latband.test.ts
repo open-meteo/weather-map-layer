@@ -16,6 +16,7 @@ import {
 } from '../grids/latband/geometry';
 import type { GridLoadProgress } from '../grids/latband/geometry';
 import { LatBandGrid, parseLatBand } from '../grids/latband/latband';
+import { decodeMesh, encodeMesh } from '../grids/latband/mesh';
 import { NO_CELL, POLYGON_CORNERS, buildCellNeighbours } from '../grids/latband/triangulation';
 import type { WeatherMapLayerFileReader } from '../om-file-reader';
 import { ensureData, getOrCreateState } from '../om-protocol-state';
@@ -578,6 +579,61 @@ describe('triangulation', () => {
 	});
 });
 
+describe('mesh file', () => {
+	const deflate = (bytes: Uint8Array) => deflateRawSync(bytes);
+	const canonical = (polygons: Uint32Array) =>
+		ringsOf(polygons).map((ring) => {
+			const lowest = ring.indexOf(Math.min(...ring));
+			return [...ring.slice(lowest), ...ring.slice(0, lowest)].join();
+		});
+	const buffer = (bytes: Uint8Array) => bytes.slice().buffer;
+
+	test('gives back the polygons of a triangulation, each from its lowest cell on', async () => {
+		for (const [file, cells] of [
+			[honeycombFile, honeycombPoints.length],
+			[globalFile, globalPoints.length]
+		] as const) {
+			const { polygons } = LatBandGrid.triangulate(file);
+			const read = await decodeMesh(buffer(encodeMesh(polygons, cells, deflate)), cells);
+			expect(read).toHaveLength(polygons.length);
+			expect(canonical(read).sort()).toEqual(canonical(polygons).sort());
+			// sorted by their first, lowest cell
+			const firsts = ringsOf(read).map((ring) => ring[0]);
+			expect(firsts).toEqual([...firsts].sort((a, b) => a - b));
+			ringsOf(read).forEach((ring) => expect(Math.min(...ring)).toBe(ring[0]));
+		}
+	});
+
+	test('builds the mesh the triangulation builds', async () => {
+		const cells = honeycombPoints.length;
+		const triangulated = LatBandGrid.triangulate(honeycombFile);
+		const polygons = await decodeMesh(
+			buffer(encodeMesh(triangulated.polygons, cells, deflate)),
+			cells
+		);
+		const built = LatBandGrid.meshOf(honeycombFile, polygons);
+		expect(built.polygonStart).toEqual(triangulated.polygonStart);
+		expect(built.mercator).toEqual(triangulated.mercator);
+		expect(canonical(built.polygons).sort()).toEqual(canonical(triangulated.polygons).sort());
+		// every polygon keeps its own centre
+		const centreOf = (mesh: typeof built) =>
+			new Map(
+				canonical(mesh.polygons).map((ring, p) => [
+					ring,
+					[mesh.centres[2 * p], mesh.centres[2 * p + 1]]
+				])
+			);
+		expect(centreOf(built)).toEqual(centreOf(triangulated));
+	});
+
+	test('rejects a file of another grid, and one that is not a mesh', async () => {
+		const { polygons } = LatBandGrid.triangulate(honeycombFile);
+		const file = buffer(encodeMesh(polygons, honeycombPoints.length, deflate));
+		await expect(decodeMesh(file, honeycombPoints.length + 1)).rejects.toThrow(/cells/);
+		await expect(decodeMesh(honeycombFile, honeycombPoints.length)).rejects.toThrow(/mesh file/);
+	});
+});
+
 describe('cell outline', () => {
 	const side = 0.2;
 	const height = (side * Math.sqrt(3)) / 2;
@@ -1028,6 +1084,38 @@ describe('GridFactory', () => {
 		expect(new Uint8Array(geometry.buffer)).toEqual(new Uint8Array(globalFile));
 		const rings = ringsOf(geometry.triangulation.polygons);
 		expect(rings.reduce((sum, ring) => sum + ring.length - 2, 0)).toBe(2 * 4000 - 4);
+		vi.unstubAllGlobals();
+	});
+
+	test('preload reads the polygons from the mesh file, and triangulates without it', async () => {
+		const deflate = (bytes: Uint8Array) => deflateRawSync(bytes);
+		const expected = LatBandGrid.triangulate(globalFile);
+		const mesh = encodeMesh(expected.polygons, globalPoints.length, deflate).slice().buffer;
+		const triangulate = vi.spyOn(LatBandGrid, 'triangulate');
+		const fetch = vi.fn(async (url: string) =>
+			url.endsWith('gone')
+				? new Response(null, { status: 404 })
+				: new Response((url === 'test://mesh' ? mesh : globalCentres).slice(0))
+		);
+		vi.stubGlobal('fetch', fetch);
+		setGeometryBuilder(buildGeometry);
+
+		const data = { ...globalData, geometry: 'test://with-mesh', mesh: 'test://mesh' };
+		await GridFactory.preload(data);
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(triangulate).not.toHaveBeenCalled();
+		const [{ geometry }] = GridFactory.sharedGeometry(data);
+		expect(geometry.triangulation.polygonStart).toEqual(expected.polygonStart);
+		expect(geometry.triangulation.polygons).toHaveLength(expected.polygons.length);
+
+		// a mesh file that cannot be had costs time, not the grid
+		const without = { ...globalData, geometry: 'test://no-mesh', mesh: 'test://mesh/gone' };
+		await GridFactory.preload(without);
+		expect(triangulate).toHaveBeenCalledTimes(1);
+		expect(GridFactory.sharedGeometry(without)[0].geometry.triangulation.polygons).toEqual(
+			expected.polygons
+		);
+		triangulate.mockRestore();
 		vi.unstubAllGlobals();
 	});
 

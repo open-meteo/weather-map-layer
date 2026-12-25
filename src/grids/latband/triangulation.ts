@@ -77,7 +77,7 @@ export const triangulateLatBand = (
 	maxEdge: number,
 	Buffer: BufferConstructor = ArrayBuffer
 ): LatBandTriangulation => {
-	const { count, records, ids, directory } = index;
+	const { count, records } = index;
 
 	// Projection pole: opposite the grid's mean direction, or the south pole
 	// for a global grid (whose mean is about zero). No centre lies on it.
@@ -274,6 +274,42 @@ export const triangulateLatBand = (
 			POLYGON_CORNERS * (delaunayPolygons + i)
 		);
 	}
+
+	return meshOfRings(index, rings, total, Buffer);
+};
+
+/**
+ * The mesh of a grid whose polygons are already known, read from its mesh
+ * file (mesh.ts) where triangulateLatBand finds them itself: `polygons` holds
+ * their rings as cell indices, POLYGON_CORNERS per polygon.
+ */
+export const meshOfPolygons = (
+	index: LatBandIndex,
+	polygons: Uint32Array,
+	Buffer: BufferConstructor = ArrayBuffer
+): LatBandTriangulation => {
+	const { count, ids } = index;
+	const recordOf = new Uint32Array(count);
+	for (let r = 0; r < count; r++) recordOf[ids[4 * r + 3]] = r;
+	const rings = new Uint32Array(polygons.length);
+	for (let i = 0; i < polygons.length; i++) {
+		rings[i] = polygons[i] === NO_CELL ? NO_CELL : recordOf[polygons[i]];
+	}
+	return meshOfRings(index, rings, polygons.length / POLYGON_CORNERS, Buffer);
+};
+
+/**
+ * The mesh from the rings of its `total` polygons, given as records of the
+ * index (POLYGON_CORNERS per polygon, NO_CELL past a ring's last): sorted
+ * for the tiles to find them, with the positions they are drawn at.
+ */
+const meshOfRings = (
+	index: LatBandIndex,
+	rings: Uint32Array,
+	total: number,
+	Buffer: BufferConstructor
+): LatBandTriangulation => {
+	const { count, records, ids, directory } = index;
 
 	// Counting sort by the lowest corner.
 	const recordStart = new Uint32Array(count + 1);

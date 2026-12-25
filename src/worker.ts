@@ -22,11 +22,11 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 	}
 
 	if (message.data.type === 'triangulate') {
-		const { key, file } = message.data;
+		const { key, file, mesh } = message.data;
 		let response: WorkerTriangulateResponse;
 		const transfer: ArrayBuffer[] = [];
 		try {
-			const geometry = await buildGeometry(file);
+			const geometry = await buildGeometry(file, mesh);
 			response = { type: 'triangulated', key, geometry };
 			// shared memory goes by reference, anything else is handed over
 			if (geometry.buffer instanceof ArrayBuffer) {

@@ -96,19 +96,20 @@ export class WorkerPool {
 	}
 
 	/**
-	 * Builds a grid's geometry from its cell centres file (buildGeometry) in a
-	 * worker, where the seconds a global grid takes do not block the page. The
-	 * file is handed over, and the result lives in SharedArrayBuffers where
-	 * available, so sharing it costs no copies.
+	 * Builds a grid's geometry from its cell centres file, and its mesh file
+	 * where it has one (buildGeometry), in a worker, where the time a large
+	 * grid takes does not block the page. The files are handed over, and the
+	 * result lives in SharedArrayBuffers where available, so sharing it costs
+	 * no copies.
 	 */
-	public buildGeometry(file: ArrayBuffer): Promise<GridGeometry> {
+	public buildGeometry(file: ArrayBuffer, mesh?: ArrayBuffer): Promise<GridGeometry> {
 		const worker = this.getNextWorker();
 		if (!worker) return Promise.reject(new Error('No workers available (likely running in SSR)'));
 		const key = `triangulate:${this.nextTriangulation++}`;
 		return new Promise((resolve, reject) => {
 			this.pendingTriangulations.set(key, { resolve, reject, worker });
-			const message: WorkerTriangulateRequest = { type: 'triangulate', key, file };
-			worker.postMessage(message, [file]);
+			const message: WorkerTriangulateRequest = { type: 'triangulate', key, file, mesh };
+			worker.postMessage(message, mesh ? [file, mesh] : [file]);
 		});
 	}
 

@@ -1,11 +1,13 @@
 // Grid geometry fetched from outside the bundle: a native ICON grid's cell
-// centres (centres.ts), the cell index built from them (latband.ts) and its
-// triangulation, keyed by the URL of the centres. The main thread loads them
-// once through GridFactory.preload, building index and triangulation in a
-// tile worker, and hands both to the tile workers (WorkerPool.share), which
-// register them here before any tile of that grid is rendered.
+// centres (centres.ts) and mesh (mesh.ts), the cell index built from the
+// centres (latband.ts) and its triangulation, keyed by the URL of the centres.
+// The main thread loads them once through GridFactory.preload, building index
+// and triangulation in a tile worker, and hands both to the tile workers
+// (WorkerPool.share), which register them here before any tile of that grid
+// is rendered.
 import { buildLatBand, decodeCellCentres } from './centres';
 import { LatBandGrid } from './latband';
+import { decodeMesh } from './mesh';
 import type { LatBandTriangulation } from './triangulation';
 
 export interface GridGeometry {
@@ -17,16 +19,25 @@ export interface GridGeometry {
 /**
  * Builds a grid's geometry from its cell centres file: the cell index and its
  * triangulation, in SharedArrayBuffers where available, so that every tile
- * worker can use the one copy.
+ * worker can use the one copy. With the grid's mesh file the polygons are
+ * read from it; without, the centres are triangulated here, which takes
+ * several times as long.
  */
-export const buildGeometry = async (file: ArrayBuffer): Promise<GridGeometry> => {
+export const buildGeometry = async (
+	file: ArrayBuffer,
+	mesh?: ArrayBuffer
+): Promise<GridGeometry> => {
 	const Buffer = typeof SharedArrayBuffer !== 'undefined' ? SharedArrayBuffer : ArrayBuffer;
-	const buffer = buildLatBand(await decodeCellCentres(file), Buffer);
-	return { buffer, triangulation: LatBandGrid.triangulate(buffer, Buffer) };
+	const centres = await decodeCellCentres(file);
+	const buffer = buildLatBand(centres, Buffer);
+	const triangulation = mesh
+		? LatBandGrid.meshOf(buffer, await decodeMesh(mesh, centres.lat.length), Buffer)
+		: LatBandGrid.triangulate(buffer, Buffer);
+	return { buffer, triangulation };
 };
 
-/** Builds a geometry from its file; the om protocol does it in a tile worker. */
-export type GeometryBuilder = (file: ArrayBuffer) => Promise<GridGeometry>;
+/** Builds a geometry from its files; the om protocol does it in a tile worker. */
+export type GeometryBuilder = (file: ArrayBuffer, mesh?: ArrayBuffer) => Promise<GridGeometry>;
 
 let builder: GeometryBuilder = buildGeometry;
 
@@ -104,36 +115,52 @@ export const registerGeometry = (url: string, geometry: GridGeometry): void => {
 	else geometries.set(url, geometry);
 };
 
-/** Fetches, triangulates and registers a geometry once; concurrent and repeated calls share the work. */
-export const loadGeometry = (url: string): Promise<void> => {
+/** A file of a geometry, streamed in while `progress` counts its bytes. */
+const download = async (url: string, progress: GridLoadProgress): Promise<ArrayBuffer> => {
+	const response = await fetchGeometry(url);
+	if (!response.ok) {
+		throw new Error(`grid geometry fetch failed (${response.status}): ${url}`);
+	}
+	progress.total += Number(response.headers.get('Content-Length')) || 0;
+	report(progress);
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	const reader = response.body!.getReader();
+	for (let read = await reader.read(); !read.done; read = await reader.read()) {
+		chunks.push(read.value);
+		size += read.value.byteLength;
+		progress.loaded += read.value.byteLength;
+		report(progress);
+	}
+	const file = new Uint8Array(size);
+	let offset = 0;
+	for (const chunk of chunks) {
+		file.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return file.buffer;
+};
+
+/**
+ * Fetches, builds and registers a geometry once; concurrent and repeated
+ * calls share the work. `meshUrl` is the grid's mesh file, fetched alongside
+ * the centres at `url`. A grid loads without it too, only slower (see
+ * buildGeometry), so a mesh file that cannot be had does not fail the grid.
+ */
+export const loadGeometry = (url: string, meshUrl?: string): Promise<void> => {
 	if (geometries.has(url)) return Promise.resolve();
 	let load = pending.get(url);
 	if (!load) {
 		load = (async () => {
 			const progress: GridLoadProgress = { url, phase: 'download', loaded: 0, total: 0 };
 			try {
-				const response = await fetchGeometry(url);
-				if (!response.ok) {
-					throw new Error(`grid geometry fetch failed (${response.status}): ${url}`);
-				}
-				progress.total = Number(response.headers.get('Content-Length')) || 0;
-				report(progress);
-				const chunks: Uint8Array[] = [];
-				const reader = response.body!.getReader();
-				for (let read = await reader.read(); !read.done; read = await reader.read()) {
-					chunks.push(read.value);
-					progress.loaded += read.value.byteLength;
-					report(progress);
-				}
-				const file = new Uint8Array(progress.loaded);
-				let offset = 0;
-				for (const chunk of chunks) {
-					file.set(chunk, offset);
-					offset += chunk.byteLength;
-				}
+				const [file, mesh] = await Promise.all([
+					download(url, progress),
+					meshUrl ? download(meshUrl, progress).catch(() => undefined) : undefined
+				]);
 				progress.phase = 'triangulate';
 				report(progress);
-				registerGeometry(url, await builder(file.buffer));
+				registerGeometry(url, await builder(file, mesh));
 				progress.phase = 'ready';
 				report(progress);
 			} catch (error) {

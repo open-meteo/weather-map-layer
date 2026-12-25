@@ -19,7 +19,7 @@ export class GridFactory {
 	 */
 	static async preload(data: GridData): Promise<void> {
 		if (data.type === 'latband') {
-			await loadGeometry(data.geometry);
+			await loadGeometry(data.geometry, data.mesh);
 		}
 	}
 

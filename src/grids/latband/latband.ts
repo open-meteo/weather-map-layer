@@ -13,6 +13,7 @@ import {
 	NO_CELL,
 	POLYGON_CORNERS,
 	buildCellNeighbours,
+	meshOfPolygons,
 	triangulateLatBand
 } from './triangulation';
 
@@ -91,10 +92,10 @@ const MAX_EDGE_SPACINGS = Math.sqrt(3) * ACCEPT_SPACINGS;
 const NEAR_SPACINGS = 1.05;
 // the latitude Web Mercator reaches to
 const MERCATOR_LAT = 85.0511287798066;
-// the mean centre spacing in pixels from which a tile fills triangles
+// the mean centre spacing in pixels from which a tile fills polygons
 const RASTER_MIN_CELL_PX = 0.75;
-// the largest block of pixels 'nearest' fills from its corners
-const MAX_NEAREST_BLOCK = 32;
+// a pixel of a tile that no fill has reached
+const UNKNOWN_CELL = -2;
 
 export const parseLatBand = (buffer: ArrayBufferLike): LatBandIndex => {
 	if (buffer.byteLength < HEADER_BYTES) throw new Error('LATBAND1 index is truncated');
@@ -260,6 +261,18 @@ export class LatBandGrid implements GridInterface {
 	static triangulate(geometry: ArrayBufferLike, Buffer?: BufferConstructor): LatBandTriangulation {
 		const index = parseLatBand(geometry);
 		return triangulateLatBand(index, MAX_EDGE_SPACINGS * index.spacing, Buffer);
+	}
+
+	/**
+	 * The triangulation of a cell index whose polygons come from the grid's
+	 * mesh file (mesh.ts), which leaves the triangulating to the generator.
+	 */
+	static meshOf(
+		geometry: ArrayBufferLike,
+		polygons: Uint32Array,
+		Buffer?: BufferConstructor
+	): LatBandTriangulation {
+		return meshOfPolygons(parseLatBand(geometry), polygons, Buffer);
 	}
 
 	private computeBounds(): Bounds {
@@ -855,39 +868,18 @@ export class LatBandGrid implements GridInterface {
 	): Float32Array {
 		const out = new Float32Array(tileSize * tileSize).fill(NaN);
 		// The mean centre spacing in pixels, where the tile is nearest the equator
-		// and its cells smallest. Triangles are filled once a cell spans about a
-		// pixel. Below that a tile holds more triangles than pixels, each pixel
-		// shows one cell of many either way, and looking up its nearest centre is
-		// the cheaper way to pick it, for every method.
+		// and its cells smallest. Polygons are filled once a cell spans about a
+		// pixel. Below that a tile holds more polygons than pixels and each pixel
+		// shows one cell of many either way, so it takes one from its bucket of
+		// the index: no search, for every method.
 		const worldPx = 2 ** z * tileSize;
 		const north = tile2lat(y, z);
 		const south = tile2lat(y + 1, z);
 		const equatorward = north * south <= 0 ? 0 : Math.min(Math.abs(north), Math.abs(south));
 		const cellPx =
 			(this.index.spacing * worldPx) / (2 * Math.PI) / Math.cos(degreesToRadians(equatorward));
-		const interpolate = method !== 'nearest' && cellPx >= RASTER_MIN_CELL_PX;
-		if (interpolate) {
-			// tile2lon normalises to [-180, 180), so the east edge of the last column wraps
-			const west = tile2lon(x, z);
-			const east = tile2lon(x + 1, z);
-			const raster: Raster = {
-				width: tileSize,
-				height: tileSize,
-				worldPx,
-				originX: x * tileSize,
-				originY: y * tileSize,
-				south,
-				west,
-				north,
-				east: east <= west ? east + 360 : east
-			};
-			this.rasterise(values, raster, out, method !== 'linear');
-		}
 
-		// The nearest centre of every pixel, or when interpolating of those the
-		// triangles left out: beyond the outermost centres of a limited-area grid,
-		// or in a triangle with a missing value. A row shares its latitude and a
-		// column its longitude.
+		// A row shares its latitude and a column its longitude.
 		const lonR = new Float64Array(tileSize);
 		const cosLon = new Float64Array(tileSize);
 		const sinLon = new Float64Array(tileSize);
@@ -902,9 +894,51 @@ export class LatBandGrid implements GridInterface {
 			cos[k] = Math.cos(latR[k]);
 			sin[k] = Math.sin(latR[k]);
 		}
+		// The nearest centre of a pixel by search: for what the fills below leave
+		// out (beyond the outermost centres of a limited-area grid, a polygon
+		// with a missing value, an empty bucket).
 		const cellAt = (i: number, j: number): number =>
 			this.scan(latR[i], lonR[j], cos[i], cos[i] * cosLon[j], cos[i] * sinLon[j], sin[i], false);
-		if (interpolate) {
+
+		if (cellPx < RASTER_MIN_CELL_PX) {
+			const { bands, firstBand, directory, ids } = this.index;
+			for (let i = 0; i < tileSize; i++) {
+				const band = bands[Math.floor((latR[i] + Math.PI / 2) / this.bandHeight) - firstBand];
+				if (!band) continue;
+				for (let j = 0; j < tileSize; j++) {
+					// the bucket of the pixel, as the search finds its own (scanBuckets)
+					const column = Math.floor((lonR[j] + Math.PI) * (band.columns / (2 * Math.PI)));
+					const local =
+						(((column - band.startColumn) % band.columns) + band.columns) % band.columns;
+					// beside a limited-area grid: its rim is less than a pixel away here
+					if (local >= band.storedColumns) continue;
+					const bucket = band.firstBucket + local;
+					const cell =
+						directory[bucket + 1] > directory[bucket]
+							? ids[4 * directory[bucket] + 3]
+							: cellAt(i, j);
+					if (cell >= 0) out[i * tileSize + j] = values[cell - this.nxStart];
+				}
+			}
+			return out;
+		}
+
+		// tile2lon normalises to [-180, 180), so the east edge of the last column wraps
+		const west = tile2lon(x, z);
+		const east = tile2lon(x + 1, z);
+		const raster: Raster = {
+			width: tileSize,
+			height: tileSize,
+			worldPx,
+			originX: x * tileSize,
+			originY: y * tileSize,
+			south,
+			west,
+			north,
+			east: east <= west ? east + 360 : east
+		};
+		if (method !== 'nearest') {
+			this.rasterise(values, raster, out, method !== 'linear');
 			for (let i = 0; i < tileSize; i++) {
 				for (let j = 0; j < tileSize; j++) {
 					const pixel = i * tileSize + j;
@@ -916,72 +950,14 @@ export class LatBandGrid implements GridInterface {
 			return out;
 		}
 
-		let block = 1;
-		while (block * 2 <= cellPx && block < MAX_NEAREST_BLOCK) block *= 2;
-		// below a few pixels per cell most blocks straddle a border
-		if (block < 4) {
-			for (let i = 0; i < tileSize; i++) {
-				for (let j = 0; j < tileSize; j++) {
-					const cell = cellAt(i, j);
-					if (cell >= 0) out[i * tileSize + j] = values[cell - this.nxStart];
-				}
+		const cells = new Int32Array(tileSize * tileSize).fill(UNKNOWN_CELL);
+		this.rasteriseNearest(raster, cells);
+		for (let i = 0; i < tileSize; i++) {
+			for (let j = 0; j < tileSize; j++) {
+				const pixel = i * tileSize + j;
+				const cell = cells[pixel] === UNKNOWN_CELL ? cellAt(i, j) : cells[pixel];
+				if (cell >= 0) out[pixel] = values[cell - this.nxStart];
 			}
-			return out;
-		}
-
-		// A cell is convex, so a block of pixels whose four corners share their
-		// nearest centre lies in that cell as a whole. Blocks start at up to half
-		// a cell and are halved where the corners differ, which leaves the search
-		// to the pixels along the cell borders.
-		const UNKNOWN = -2;
-		const cells = new Int32Array(tileSize * tileSize).fill(UNKNOWN);
-		// Outside the grid nothing is convex: the edge of the outermost cells
-		// bulges between a block's corners. Such a block is empty only if no
-		// centre lies within the gather radius of its middle, which reaches
-		// further than the acceptance radius by more than half a block.
-		const empty = (i0: number, j0: number, i1: number, j1: number): boolean => {
-			if (i1 - i0 <= 1 && j1 - j0 <= 1) return true;
-			const i = (i0 + i1) >> 1;
-			const j = (j0 + j1) >> 1;
-			this.scan(latR[i], lonR[j], cos[i], cos[i] * cosLon[j], cos[i] * sinLon[j], sin[i], true);
-			return this.candCount === 0;
-		};
-		const known = (i: number, j: number): number => {
-			const pixel = i * tileSize + j;
-			if (cells[pixel] === UNKNOWN) cells[pixel] = cellAt(i, j);
-			return cells[pixel];
-		};
-		const fill = (i0: number, j0: number, i1: number, j1: number): void => {
-			const cell = known(i0, j0);
-			// all four looked up, so the smallest block ends with every pixel known
-			const top = known(i0, j1);
-			const left = known(i1, j0);
-			const corner = known(i1, j1);
-			if (
-				top === cell &&
-				left === cell &&
-				corner === cell &&
-				(cell >= 0 || empty(i0, j0, i1, j1))
-			) {
-				for (let i = i0; i <= i1; i++) cells.fill(cell, i * tileSize + j0, i * tileSize + j1 + 1);
-				return;
-			}
-			if (i1 - i0 <= 1 && j1 - j0 <= 1) return;
-			const im = (i0 + i1) >> 1;
-			const jm = (j0 + j1) >> 1;
-			fill(i0, j0, im, jm);
-			fill(i0, jm, im, j1);
-			fill(im, j0, i1, jm);
-			fill(im, jm, i1, j1);
-		};
-		const last = tileSize - 1;
-		for (let i0 = 0; i0 < last || i0 === 0; i0 += block) {
-			for (let j0 = 0; j0 < last || j0 === 0; j0 += block) {
-				fill(i0, j0, Math.min(i0 + block, last), Math.min(j0 + block, last));
-			}
-		}
-		for (let pixel = 0; pixel < cells.length; pixel++) {
-			if (cells[pixel] >= 0) out[pixel] = values[cells[pixel] - this.nxStart];
 		}
 		return out;
 	}
@@ -1034,6 +1010,92 @@ export class LatBandGrid implements GridInterface {
 		}
 		this.slopeX = gx * keep;
 		this.slopeY = gy * keep;
+	}
+
+	/**
+	 * The cell of every pixel a polygon covers, filled polygon by polygon into
+	 * `cells` (left as it is elsewhere). The cells of a polygon that was merged
+	 * lie on one circle with no other centre inside it, so the centre nearest to
+	 * a point of the polygon is one of its own corners: the closest of them, in
+	 * pixel space like the fills. An unmerged triangle makes no such promise
+	 * (the outline of a limited-area grid, a pentagon that did not merge) and
+	 * its pixels are left to the search.
+	 */
+	private rasteriseNearest(raster: Raster, cells: Int32Array): void {
+		const { polygons, centres, mercator } = this.triangulation;
+		const { width, height, worldPx, originX, originY } = raster;
+		const xs = new Float64Array(POLYGON_CORNERS);
+		const ys = new Float64Array(POLYGON_CORNERS);
+		this.forEachPolygonRange(raster.south, raster.west, raster.north, raster.east, (first, end) => {
+			for (let p = first; p < end; p++) {
+				const ring = POLYGON_CORNERS * p;
+				if (polygons[ring + 3] === NO_CELL) continue;
+				const cy = centres[2 * p + 1] * worldPx - originY;
+				// the copy of the centre nearest the raster, the corners next to it
+				let cx = centres[2 * p] * worldPx - originX;
+				cx -= Math.round((cx - width / 2) / worldPx) * worldPx;
+				let corners = 0;
+				let minX = cx;
+				let maxX = cx;
+				let minY = cy;
+				let maxY = cy;
+				for (; corners < POLYGON_CORNERS && polygons[ring + corners] !== NO_CELL; corners++) {
+					const cell = polygons[ring + corners];
+					let px = mercator[2 * cell] * worldPx - originX;
+					px -= Math.round((px - cx) / worldPx) * worldPx;
+					const py = mercator[2 * cell + 1] * worldPx - originY;
+					xs[corners] = px;
+					ys[corners] = py;
+					if (px < minX) minX = px;
+					if (px > maxX) maxX = px;
+					if (py < minY) minY = py;
+					if (py > maxY) maxY = py;
+				}
+				if (maxY < 0 || minY > height) continue;
+				// a polygon across the antimeridian also shows on the far side of a
+				// zoom-0 tile
+				for (let shift = -worldPx; shift <= worldPx; shift += worldPx) {
+					if (maxX + shift < 0 || minX + shift > width) continue;
+					for (let k = 0; k < corners; k++) {
+						const n = k + 1 === corners ? 0 : k + 1;
+						const ax = xs[k];
+						const ay = ys[k];
+						const bx = xs[n];
+						const by = ys[n];
+						const d = (ay - by) * (cx - bx) + (bx - ax) * (cy - by);
+						if (d === 0) continue;
+						const inv = 1 / d;
+						const x0 = Math.max(0, Math.floor(Math.min(cx, ax, bx) + shift));
+						const x1 = Math.min(width - 1, Math.ceil(Math.max(cx, ax, bx) + shift));
+						const y0 = Math.max(0, Math.floor(Math.min(cy, ay, by)));
+						const y1 = Math.min(height - 1, Math.ceil(Math.max(cy, ay, by)));
+						for (let py = y0; py <= y1; py++) {
+							const sy = py + 0.5;
+							const row = py * width;
+							for (let px = x0; px <= x1; px++) {
+								const sx = px + 0.5 - shift;
+								// inside this triangle of the fan
+								const l0 = ((ay - by) * (sx - bx) + (bx - ax) * (sy - by)) * inv;
+								const l1 = ((by - cy) * (sx - bx) + (cx - bx) * (sy - by)) * inv;
+								if (l0 < 0 || l1 < 0 || 1 - l0 - l1 < 0) continue;
+								let nearest = 0;
+								let least = Infinity;
+								for (let c = 0; c < corners; c++) {
+									const dx = sx - xs[c];
+									const dy = sy - ys[c];
+									const distance = dx * dx + dy * dy;
+									if (distance < least) {
+										least = distance;
+										nearest = c;
+									}
+								}
+								cells[row + px] = polygons[ring + nearest];
+							}
+						}
+					}
+				}
+			}
+		});
 	}
 
 	/**

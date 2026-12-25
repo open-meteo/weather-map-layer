@@ -33,7 +33,7 @@ import type {
 
 const workerPool = new WorkerPool();
 // A native ICON grid's index and triangulation take seconds: off the main thread.
-setGeometryBuilder((file) => workerPool.buildGeometry(file));
+setGeometryBuilder((file, mesh) => workerPool.buildGeometry(file, mesh));
 
 export const defaultOmProtocolSettings: OmProtocolSettings = {
 	// static
