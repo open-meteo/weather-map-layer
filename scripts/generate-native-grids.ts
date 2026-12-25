@@ -12,9 +12,11 @@
  *
  * One file is written per grid, named after the `geometry` URL of the domains
  * drawn on it, so several domains share a file (ICON and AICON global, the D2
- * variants). Upload the output to the directory those URLs point at. A file
- * never changes under its name: a regenerated grid or a new format gets a new
- * one.
+ * variants). Beside it goes the grid's mesh (`src/grids/latband/mesh.ts`),
+ * named after their `mesh` URL: the polygons those centres form, triangulated
+ * here so that the map does not have to. Upload the output to the directory
+ * those URLs point at. A file never changes under its name: a regenerated
+ * grid or a new format gets a new one.
  *
  * Usage: npm run generate:native-grids -- <output directory>
  */
@@ -25,7 +27,9 @@ import {
 	decodeCellCentres,
 	encodeCellCentres
 } from '../src/grids/latband/centres';
-import { parseLatBand } from '../src/grids/latband/latband';
+import { LatBandGrid, parseLatBand } from '../src/grids/latband/latband';
+import { decodeMesh, encodeMesh } from '../src/grids/latband/mesh';
+import { NO_CELL, POLYGON_CORNERS } from '../src/grids/latband/triangulation';
 import { mkdirSync, writeFileSync } from 'fs';
 import { basename, join } from 'path';
 import { deflateRawSync } from 'zlib';
@@ -108,19 +112,32 @@ const verify = async (written: Uint8Array, source: ArrayBuffer): Promise<string>
 	return `centres within ${worst.toFixed(2)} m, ${moved} of ${count} cells in a neighbouring bucket`;
 };
 
+/** Every polygon's ring of cells from its lowest one on: the same ring reads the same. */
+const ringsOf = (polygons: Uint32Array): string[] => {
+	const rings: string[] = [];
+	for (let ring = 0; ring < polygons.length; ring += POLYGON_CORNERS) {
+		const cells = [...polygons.subarray(ring, ring + POLYGON_CORNERS)].filter(
+			(cell) => cell !== NO_CELL
+		);
+		const lowest = cells.indexOf(Math.min(...cells));
+		rings.push([...cells.slice(lowest), ...cells.slice(0, lowest)].join());
+	}
+	return rings;
+};
+
 const output = process.argv[2];
 if (!output) throw new Error('Usage: npm run generate:native-grids -- <output directory>');
 mkdirSync(output, { recursive: true });
 
-// One file per grid, from the first domain drawn on it
-const sources = new Map<string, string>();
+// One pair of files per grid, from the first domain drawn on it
+const sources = new Map<string, { domain: string; mesh?: string }>();
 for (const domain of domainOptions) {
 	if (domain.grid.type === 'latband' && !sources.has(domain.grid.geometry)) {
-		sources.set(domain.grid.geometry, domain.value);
+		sources.set(domain.grid.geometry, { domain: domain.value, mesh: domain.grid.mesh });
 	}
 }
 
-for (const [geometry, domain] of sources) {
+for (const [geometry, { domain, mesh }] of sources) {
 	const response = await fetch(`${SOURCE}/${domain}/static/grid.bin`);
 	if (!response.ok) throw new Error(`${domain}: grid.bin answered ${response.status}`);
 	const source = await response.arrayBuffer();
@@ -139,5 +156,25 @@ for (const [geometry, domain] of sources) {
 	const megabytes = (bytes: number) => `${(bytes / 1e6).toFixed(2)} MB`;
 	console.log(
 		`${name}: ${centres.lat.length} cells of ${domain}, ${megabytes(source.byteLength)} -> ${megabytes(file.byteLength)}; ${await verify(file, source)}`
+	);
+	if (!mesh) continue;
+
+	// The mesh of the centres as the map reads them back from the file above,
+	// so its polygons are the ones the map would find by triangulating itself
+	const index = buildLatBand(await decodeCellCentres(file.slice().buffer), ArrayBuffer);
+	const { polygons } = LatBandGrid.triangulate(index);
+	const meshFile = encodeMesh(polygons, centres.lat.length, deflate);
+	const read = LatBandGrid.meshOf(
+		index,
+		await decodeMesh(meshFile.slice().buffer, centres.lat.length)
+	).polygons;
+	const expected = new Set(ringsOf(polygons));
+	if (read.length !== polygons.length || !ringsOf(read).every((ring) => expected.has(ring))) {
+		throw new Error(`${domain}: the mesh file does not give back the triangulation`);
+	}
+	const meshName = basename(new URL(mesh).pathname);
+	writeFileSync(join(output, meshName), meshFile);
+	console.log(
+		`${meshName}: ${polygons.length / POLYGON_CORNERS} polygons, ${megabytes(meshFile.byteLength)}`
 	);
 }

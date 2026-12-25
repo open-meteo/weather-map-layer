@@ -200,6 +200,8 @@ export interface WorkerTriangulateRequest {
 	type: 'triangulate';
 	key: string;
 	file: ArrayBuffer;
+	/** The grid's mesh file, where it has one. */
+	mesh?: ArrayBuffer;
 }
 
 export interface WorkerTriangulateResponse {
@@ -290,6 +292,12 @@ export interface LatBandGridData extends BaseGridData {
 	 * view needs (see GridFactory.bounds). A grid without it counts as global.
 	 */
 	bounds?: Bounds;
+	/**
+	 * URL of the grid's mesh file (grids/latband/mesh.ts), fetched with the
+	 * centres. Without one the grid is triangulated in the browser, which
+	 * takes several times as long to load.
+	 */
+	mesh?: string;
 }
 
 export interface GaussianGridData extends BaseGridData {
