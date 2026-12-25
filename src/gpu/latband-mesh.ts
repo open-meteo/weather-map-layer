@@ -6,7 +6,9 @@
  * values of its polygon's cells, so per fragment 'nearest' picks the closer
  * of its two cells, 'linear' interpolates between them and the centre, and
  * the smooth methods follow the same cubic patch as the tiles. A view draws
- * the polygon ranges around it; nothing is thinned.
+ * the polygon ranges around it; nothing is thinned, so the layer keeps the
+ * mesh to views where a cell spans a few pixels (latband-lattice.ts draws
+ * the others).
  */
 import type { LatBandGrid } from '../grids/latband/latband';
 import type { LatBandTriangulation } from '../grids/latband/triangulation';

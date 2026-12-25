@@ -1,4 +1,4 @@
-import { LatBandLattice, latbandLattice } from '../gpu/latband-lattice';
+import { LatBandLattice, latbandLattice, latticeStep } from '../gpu/latband-lattice';
 import { latbandRanges } from '../gpu/latband-mesh';
 import { GridFactory } from '../grids/factory';
 import {
@@ -343,6 +343,45 @@ describe('LatBandGrid', () => {
 			}
 		}
 		expect(covered).toBeGreaterThan(1000);
+	});
+
+	test('renderTile: every method shows the nearest cell while a cell spans a pixel or so', () => {
+		const grid = new LatBandGrid(latticeData, latticeFile);
+		const size = 64;
+		// the zoom whose tile around the grid holds cells of 0.75 to 1.5 pixels
+		const cellPx = (z: number): number => {
+			const y = Math.floor(lat2tile(45, z));
+			const edge = Math.min(Math.abs(tile2lat(y, z)), Math.abs(tile2lat(y + 1, z)));
+			return (grid.spacing * 2 ** z * size) / (2 * Math.PI) / Math.cos((edge * Math.PI) / 180);
+		};
+		const z = [1, 2, 3, 4, 5, 6, 7].find((zoom) => cellPx(zoom) >= 0.75 && cellPx(zoom) < 1.5);
+		expect(z).toBeDefined();
+		if (z === undefined) return;
+		const x = Math.floor(lon2tile(7.5, z));
+		const y = Math.floor(lat2tile(45, z));
+		const nearest = grid.renderTile(linearField, x, y, z, size, 'nearest');
+		let onGrid = 0;
+		let other = 0;
+		for (let i = 0; i < size; i++) {
+			const lat = tile2lat(y + (i + 0.5) / size, z);
+			for (let j = 0; j < size; j++) {
+				const cell = grid.findCell(lat, tile2lon(x + (j + 0.5) / size, z));
+				if (cell < 0) {
+					expect(nearest[i * size + j]).toBeNaN();
+					continue;
+				}
+				onGrid++;
+				expect(nearest[i * size + j]).not.toBeNaN();
+				if (nearest[i * size + j] !== linearField[cell]) other++;
+			}
+		}
+		// the grid covers part of the tile, so its rim is in it
+		expect(onGrid).toBeGreaterThan(20);
+		expect(onGrid).toBeLessThan(size * size);
+		// halfway between two centres of this regular lattice either one is nearest
+		expect(other).toBeLessThan(0.05 * onGrid);
+		expect(grid.renderTile(linearField, x, y, z, size, 'linear')).toEqual(nearest);
+		expect(grid.renderTile(linearField, x, y, z, size, 'cubic')).toEqual(nearest);
 	});
 
 	test('forEachPoint visits every cell once and honours bounds', () => {
@@ -891,6 +930,25 @@ describe('lattice for the particles', () => {
 		const field = lattice.field(new Float32Array(globalPoints.length).fill(1));
 		const onGrid = field.filter((value) => value === 1).length;
 		expect(onGrid).toBeGreaterThan(0.9 * field.length);
+	});
+
+	test('is as fine as the cells up to a node budget, one lattice per spacing', async () => {
+		const grid = new LatBandGrid(globalData, globalFile);
+		const spacing = (grid.spacing * 180) / Math.PI;
+		expect(latticeStep(grid)).toBeCloseTo(spacing, 9);
+		const fine = await latbandLattice(grid);
+		// a budget the cells do not fill changes nothing
+		expect(latticeStep(grid, 1e9)).toBe(latticeStep(grid));
+		expect(await latbandLattice(grid, 1e9)).toBe(fine);
+
+		expect(latticeStep(grid, 1000)).toBeGreaterThan(spacing);
+		const coarse = await latbandLattice(grid, 1000);
+		expect(coarse).not.toBe(fine);
+		expect(latbandLattice(grid, 1000)).toBe(coarse);
+		const g = coarse.gridUniforms;
+		// the row on the second pole is the one beyond the budget
+		expect(g.nx * (g.ny - 1)).toBeLessThanOrEqual(1000);
+		expect(g.nx * g.ny).toBeGreaterThan(900);
 	});
 });
 
