@@ -227,6 +227,17 @@ const throwIfAborted = (signal: AbortSignal | undefined): void => {
 };
 
 /**
+ * Whether two reads of a composite's sub-layer hold the same data: the same
+ * array, or the same file and variable read again on the same geometry. That
+ * is a native ICON grid after the view moved: its array keeps its length
+ * whatever cells a view reads, so the geometry does not tell the two apart.
+ */
+const sameLayerData = (old: GpuSeamlessLayerData, next: GpuSeamlessLayerData): boolean =>
+	old.values === next.values ||
+	(old.stateKey === next.stateKey &&
+		geometryKey(old.gridUniforms) === geometryKey(next.gridUniforms));
+
+/**
  * The clip box's longitudes as an interval of the unwrapped viewport's
  * mercator x, in the world copy where the two overlap most; a box with west
  * past east continues across the antimeridian. Undefined when disjoint.
@@ -776,10 +787,17 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			) {
 				// A held pair always morphs on to the committed frame, from its
 				// blend on screen, even when that frame is its second timestep.
-				if (frame.values === this.current.values && this.heldMix === undefined) {
+				if (
+					(frame.values === this.current.values || frame.stateKey === this.current.stateKey) &&
+					this.heldMix === undefined
+				) {
 					// Same data re-committed (e.g. a viewport refresh after moveend):
 					// keep the in-flight blend state instead of snapping the morph,
-					// and still adopt the frame's fresh render options.
+					// and still adopt the frame's fresh render options. A native ICON
+					// grid reads other cells of the same file for another view into
+					// an array of the same shape, which is the same data too: morphing
+					// to it would only cost a blend that shows nothing.
+					if (frame.values !== this.current.values) this.arrowGeneration++;
 					this.seamless = undefined;
 					this.pendingSeamless = undefined;
 					this.current = frame;
@@ -896,10 +914,13 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (entry.status !== 'loaded' || !entry.data) continue;
 			loaded++;
 			const oldEntry = old.entries.get(domainValue);
-			if (oldEntry?.status !== 'loaded' || oldEntry.data?.values !== entry.data.values) {
-				return false;
+			if (oldEntry?.status !== 'loaded' || !oldEntry.data) return false;
+			if (!sameLayerData(oldEntry.data, entry.data)) return false;
+			if (oldEntry.from?.values !== entry.from?.values) {
+				if (!oldEntry.from || !entry.from || !sameLayerData(oldEntry.from, entry.from)) {
+					return false;
+				}
 			}
-			if (oldEntry.from?.values !== entry.from?.values) return false;
 		}
 		return loaded > 0;
 	}
