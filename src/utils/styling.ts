@@ -158,23 +158,23 @@ export const COLOR_SCALES_WITH_ALIASES: ColorScales = {
 	},
 	pm2_5: {
 		...(COLOR_SCALES['air_quality'] as BreakpointColorScale),
-		breakpoints: [0, 5, 15, 50, 90, 140, 900]
+		breakpoints: [0, 5, 15, 50, 90, 140, 280]
 	},
 	pm10: {
 		...(COLOR_SCALES['air_quality'] as BreakpointColorScale),
-		breakpoints: [0, 15, 45, 120, 195, 270, 1200]
+		breakpoints: [0, 15, 45, 120, 195, 270, 540]
 	},
 	nitrogen_dioxide: {
 		...(COLOR_SCALES['air_quality'] as BreakpointColorScale),
-		breakpoints: [0, 10, 25, 60, 100, 150, 500]
+		breakpoints: [0, 10, 25, 60, 100, 150, 300]
 	},
 	ozone: {
 		...(COLOR_SCALES['air_quality'] as BreakpointColorScale),
-		breakpoints: [0, 60, 100, 120, 160, 180, 400]
+		breakpoints: [0, 60, 100, 120, 160, 180, 360]
 	},
 	sulphur_dioxide: {
 		...(COLOR_SCALES['air_quality'] as BreakpointColorScale),
-		breakpoints: [0, 20, 40, 125, 190, 275, 500]
+		breakpoints: [0, 20, 40, 125, 190, 275, 550]
 	},
 	sea_surface_temperature: COLOR_SCALES['temperature'],
 	sensible_heat_flux: {
