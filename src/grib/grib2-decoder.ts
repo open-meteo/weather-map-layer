@@ -248,28 +248,57 @@ const applyBitmap = (packed: Float32Array, bitmap: Uint8Array, count: number): F
 	return values;
 };
 
-/** Reads big-endian bit fields of up to 53 bits from a byte array. */
-class BitReader {
-	private position = 0;
+const ENDED = 'GRIB data section ended before all values were read';
 
-	constructor(private readonly bytes: Uint8Array) {}
+/**
+ * The 32 bits from bit `position` on, as an unsigned integer; zeros past the
+ * end of `bytes`. Taking them in one go is what keeps the per-value loops
+ * short: a field is a million bit fields of a few bits each, and walking them
+ * byte by byte took most of the decoding time.
+ */
+const peek32 = (bytes: Uint8Array, position: number): number => {
+	const index = position >>> 3;
+	const shift = position & 7;
+	// Four bytes shifted to the bit offset, topped up from a fifth one
+	const high =
+		((bytes[index] << 24) |
+			(bytes[index + 1] << 16) |
+			(bytes[index + 2] << 8) |
+			bytes[index + 3]) <<
+		shift;
+	return (high | (bytes[index + 4] >>> (8 - shift))) >>> 0;
+};
+
+/**
+ * Reads big-endian bit fields of up to 53 bits from a byte array. The loops
+ * over the packed values read with `peek32` on a local copy of `position`
+ * instead, after one `need` for the whole run.
+ */
+class BitReader {
+	position = 0;
+	/** Number of bits there are to read. */
+	readonly length: number;
+
+	constructor(readonly bytes: Uint8Array) {
+		this.length = bytes.length * 8;
+	}
+
+	/** Fails unless `count` more bits are there, which `peek32` does not notice. */
+	need(count: number): void {
+		if (this.position + count > this.length) throw new Error(ENDED);
+	}
 
 	read(count: number): number {
-		let result = 0;
-		while (count > 0) {
-			const byte = this.bytes[this.position >>> 3];
-			if (byte === undefined) {
-				throw new Error('GRIB data section ended before all values were read');
-			}
-			const available = 8 - (this.position & 7);
-			const take = available < count ? available : count;
-			const bits = (byte >>> (available - take)) & ((1 << take) - 1);
+		if (count === 0) return 0;
+		if (count > 32) {
 			// Multiplication rather than a shift: shifts wrap at 32 bits
-			result = result * (1 << take) + bits;
-			count -= take;
-			this.position += take;
+			const high = this.read(count - 32);
+			return high * 2 ** 32 + this.read(32);
 		}
-		return result;
+		this.need(count);
+		const value = peek32(this.bytes, this.position) >>> (32 - count);
+		this.position += count;
+		return value;
 	}
 
 	/** A sign bit followed by the magnitude, as GRIB stores signed fields. */
@@ -286,22 +315,18 @@ class BitReader {
 
 	/** Counts the zero bits up to the next set bit and moves past that bit. */
 	readUnary(): number {
-		const { bytes } = this;
-		const start = this.position;
-		let index = start >>> 3;
-		// The rest of the current byte, then whole bytes until one has a set bit
-		let rest = bytes[index] & (0xff >>> (start & 7));
-		while (rest === 0) {
-			index++;
-			if (index >= bytes.length) {
-				throw new Error('GRIB data section ended before all values were read');
-			}
-			rest = bytes[index];
+		const { bytes, length } = this;
+		let position = this.position;
+		let window = peek32(bytes, position);
+		while (window === 0) {
+			position += 32;
+			if (position >= length) throw new Error(ENDED);
+			window = peek32(bytes, position);
 		}
-		// `rest` is below 256, so its highest set bit is at 24 or later of 32
-		const bit = index * 8 + Math.clz32(rest) - 24;
-		this.position = bit + 1;
-		return bit - start;
+		position += Math.clz32(window);
+		const zeros = position - this.position;
+		this.position = position + 1;
+		return zeros;
 	}
 }
 
@@ -311,7 +336,15 @@ const unpack = (data: Uint8Array, repr: DataRepresentation): Float32Array => {
 	return unpackComplex(data, repr);
 };
 
-/** Scales packed integers to field values, as g2clib does in single precision. */
+/** A packed integer as a field value, scaled as g2clib does it in single precision. */
+const scaled = (
+	integer: number,
+	binaryScale: number,
+	reference: number,
+	decimalScale: number
+): number => Math.fround(Math.fround(integer * binaryScale) + reference) * decimalScale;
+
+/** Scales packed integers to field values, `NaN` at the missing ones. */
 const scaleValues = (
 	integers: Float64Array,
 	missing: Uint8Array | undefined,
@@ -322,21 +355,88 @@ const scaleValues = (
 	const reference = repr.referenceValue;
 	const values = new Float32Array(integers.length);
 	for (let i = 0; i < integers.length; i++) {
-		values[i] =
-			missing && missing[i]
-				? NaN
-				: Math.fround(Math.fround(integers[i] * binaryScale) + reference) * decimalScale;
+		values[i] = scaled(integers[i], binaryScale, reference, decimalScale);
+	}
+	if (missing) {
+		for (let i = 0; i < missing.length; i++) {
+			if (missing[i]) values[i] = NaN;
+		}
 	}
 	return values;
+};
+
+/**
+ * `count` fields of `width` bits (1 to 32) into `target` from `start` on,
+ * each plus `add`.
+ */
+const readRun = (
+	reader: BitReader,
+	target: Float64Array,
+	start: number,
+	count: number,
+	width: number,
+	add: number
+): void => {
+	reader.need(count * width);
+	const { bytes } = reader;
+	const drop = 32 - width;
+	// One window holds several fields of the few bits most values take
+	const perWindow = (32 / width) | 0;
+	const end = start + count;
+	let position = reader.position;
+	let i = start;
+	while (i < end) {
+		let window = peek32(bytes, position);
+		const stop = Math.min(end, i + perWindow);
+		position += (stop - i) * width;
+		for (; i < stop; i++) {
+			target[i] = (window >>> drop) + add;
+			window <<= width;
+		}
+	}
+	reader.position = position;
+};
+
+/**
+ * `count` unary codes into `target`: the zero bits up to each set bit. One
+ * window holds several of these short codes; the zeros it ends on are counted
+ * again with the next window, and a window of zeros only is carried over into
+ * the code that follows it.
+ */
+const readUnaryRun = (reader: BitReader, target: Float64Array, count: number): void => {
+	const { bytes, length } = reader;
+	let position = reader.position;
+	let carried = 0;
+	for (let i = 0; i < count;) {
+		let window = peek32(bytes, position);
+		if (window === 0) {
+			carried += 32;
+			position += 32;
+			if (position >= length) throw new Error(ENDED);
+			continue;
+		}
+		do {
+			const zeros = Math.clz32(window);
+			target[i++] = carried + zeros;
+			carried = 0;
+			position += zeros + 1;
+			// A shift by 32 would leave the window as it is
+			window = zeros === 31 ? 0 : window << (zeros + 1);
+		} while (window !== 0 && i < count);
+	}
+	reader.position = position;
 };
 
 const unpackSimple = (data: Uint8Array, repr: DataRepresentation): Float32Array => {
 	const count = repr.numberOfValues;
 	const integers = new Float64Array(count);
-	if (repr.bitsPerValue > 0) {
+	const width = repr.bitsPerValue;
+	if (width > 0) {
 		const reader = new BitReader(data);
-		for (let i = 0; i < count; i++) {
-			integers[i] = reader.read(repr.bitsPerValue);
+		if (width <= 32) {
+			readRun(reader, integers, 0, count, width, 0);
+		} else {
+			for (let i = 0; i < count; i++) integers[i] = reader.read(width);
 		}
 	}
 	return scaleValues(integers, undefined, repr);
@@ -359,43 +459,51 @@ const unpackComplex = (data: Uint8Array, repr: DataRepresentation): Float32Array
 		minimum = reader.readSigned(bits);
 	}
 
-	// Group reference values, widths and lengths, each list padded to a byte
-	const references = new Float64Array(groups);
-	if (repr.bitsPerValue > 0) {
-		for (let g = 0; g < groups; g++) references[g] = reader.read(repr.bitsPerValue);
-	}
-	reader.align();
-
-	const widths = new Int32Array(groups);
-	for (let g = 0; g < groups; g++) {
-		widths[g] =
-			(repr.bitsPerGroupWidth > 0 ? reader.read(repr.bitsPerGroupWidth) : 0) +
-			repr.referenceGroupWidth;
-	}
-	reader.align();
-
-	const lengths = new Int32Array(groups);
-	for (let g = 0; g < groups; g++) {
-		lengths[g] =
-			(repr.bitsPerGroupLength > 0 ? reader.read(repr.bitsPerGroupLength) : 0) *
-				repr.groupLengthIncrement +
-			repr.referenceGroupLength;
-	}
-	if (groups > 0) lengths[groups - 1] = repr.lastGroupLength;
-	reader.align();
+	// Group reference values, widths and lengths, each list padded to a byte.
+	// A field has tens of thousands of groups, so the lists are read as runs
+	// too; a list of zero bits per entry holds nothing and stays at zero.
+	const list = (bits: number): Float64Array => {
+		const entries = new Float64Array(groups);
+		if (bits > 32) {
+			for (let g = 0; g < groups; g++) entries[g] = reader.read(bits);
+		} else if (bits > 0) {
+			readRun(reader, entries, 0, groups, bits, 0);
+		}
+		reader.align();
+		return entries;
+	};
+	const references = list(repr.bitsPerValue);
+	const widths = list(repr.bitsPerGroupWidth);
+	const lengths = list(repr.bitsPerGroupLength);
 
 	let total = 0;
-	for (let g = 0; g < groups; g++) total += lengths[g];
+	for (let g = 0; g < groups; g++) {
+		widths[g] += repr.referenceGroupWidth;
+		lengths[g] = lengths[g] * repr.groupLengthIncrement + repr.referenceGroupLength;
+		if (g === groups - 1) lengths[g] = repr.lastGroupLength;
+		total += lengths[g];
+	}
 	if (total !== count) {
 		throw new Error(`GRIB group lengths sum to ${total} values, the message declares ${count}`);
 	}
 
-	// The packed values: each group's values relative to its reference. With
-	// missing value management, all-ones (and all-ones minus one for the
-	// secondary missing value) in a group's width mark a missing point.
-	const integers = new Float64Array(count);
+	if (repr.template === 3 && repr.differencingOrder !== 1 && repr.differencingOrder !== 2) {
+		throw new Error(
+			`GRIB spatial differencing of order ${repr.differencingOrder} is not supported`
+		);
+	}
+	const order = repr.template === 3 ? repr.differencingOrder : 0;
+
 	const management = repr.missingValueManagement;
-	const missing = management > 0 ? new Uint8Array(count) : undefined;
+	if (management === 0) {
+		return unpackGroups(reader, repr, references, widths, lengths, order, first1, first2, minimum);
+	}
+
+	// With missing value management, all-ones (and all-ones minus one for the
+	// secondary missing value) in a group's width mark a missing point, so
+	// every value is looked at on its own
+	const integers = new Float64Array(count);
+	const missing = new Uint8Array(count);
 	const referenceAllOnes = 2 ** repr.bitsPerValue - 1;
 	let k = 0;
 	for (let g = 0; g < groups; g++) {
@@ -406,7 +514,7 @@ const unpackComplex = (data: Uint8Array, repr: DataRepresentation): Float32Array
 			const allOnes = 2 ** width - 1;
 			for (let m = 0; m < length; m++, k++) {
 				const value = reader.read(width);
-				if (missing && (value === allOnes || (management === 2 && value === allOnes - 1))) {
+				if (value === allOnes || (management === 2 && value === allOnes - 1)) {
 					missing[k] = 1;
 				} else {
 					integers[k] = value + reference;
@@ -414,62 +522,120 @@ const unpackComplex = (data: Uint8Array, repr: DataRepresentation): Float32Array
 			}
 		} else {
 			const groupMissing =
-				missing &&
-				(reference === referenceAllOnes ||
-					(management === 2 && reference === referenceAllOnes - 1));
-			for (let m = 0; m < length; m++, k++) {
-				if (groupMissing) missing![k] = 1;
-				else integers[k] = reference;
-			}
+				reference === referenceAllOnes || (management === 2 && reference === referenceAllOnes - 1);
+			if (groupMissing) missing.fill(1, k, k + length);
+			else integers.fill(reference, k, k + length);
+			k += length;
 		}
 	}
 
-	if (repr.template === 3) {
-		undoSpatialDifferencing(integers, missing, repr.differencingOrder, first1, first2, minimum);
-	}
-
+	if (order > 0) undoSpatialDifferencing(integers, missing, order, first1, first2, minimum);
 	return scaleValues(integers, missing, repr);
 };
 
 /**
- * Reverses first or second order spatial differencing in place. Missing
- * points take no part in it: the differences run over the present values only.
+ * The values of a complex-packed field without missing points, which is what
+ * NCEP writes: each group is unpacked, summed up and scaled before the next
+ * one is read. The values in between then stay within one group's worth of
+ * memory; held for the whole field, at eight bytes each, they cost more time
+ * than the unpacking itself on the largest grids.
+ */
+const unpackGroups = (
+	reader: BitReader,
+	repr: DataRepresentation,
+	references: Float64Array,
+	widths: Float64Array,
+	lengths: Float64Array,
+	order: number,
+	first1: number,
+	first2: number,
+	minimum: number
+): Float32Array => {
+	const groups = references.length;
+	const binaryScale = 2 ** repr.binaryScale;
+	const decimalScale = 10 ** -repr.decimalScale;
+	const reference = repr.referenceValue;
+
+	let longest = 0;
+	for (let g = 0; g < groups; g++) longest = Math.max(longest, lengths[g]);
+	const group = new Float64Array(longest);
+
+	const values = new Float32Array(repr.numberOfValues);
+	// Spatial differencing stores the difference of the differences of
+	// neighbouring values (second order) or their difference (first order),
+	// less `minimum`. `last` is the value before, `step` its distance from the
+	// one before that: two running sums, a single addition each per value.
+	let last = 0;
+	let step = 0;
+	let k = 0;
+	for (let g = 0; g < groups; g++) {
+		const width = widths[g];
+		const length = lengths[g];
+		if (width === 0) {
+			group.fill(references[g], 0, length);
+		} else if (width <= 32) {
+			readRun(reader, group, 0, length, width, references[g]);
+		} else {
+			for (let m = 0; m < length; m++) group[m] = reader.read(width) + references[g];
+		}
+
+		let m = 0;
+		// The first value(s) are those of the descriptors, not what is packed
+		for (; m < length && k < order; m++, k++) {
+			const value = k === 0 ? first1 : first2;
+			step = value - last;
+			last = value;
+			values[k] = scaled(last, binaryScale, reference, decimalScale);
+		}
+		if (order === 2) {
+			for (; m < length; m++, k++) {
+				step += group[m] + minimum;
+				last += step;
+				values[k] = scaled(last, binaryScale, reference, decimalScale);
+			}
+		} else if (order === 1) {
+			for (; m < length; m++, k++) {
+				last += group[m] + minimum;
+				values[k] = scaled(last, binaryScale, reference, decimalScale);
+			}
+		} else {
+			for (; m < length; m++, k++) {
+				values[k] = scaled(group[m], binaryScale, reference, decimalScale);
+			}
+		}
+	}
+	return values;
+};
+
+/**
+ * Reverses first or second order spatial differencing in place, for a field
+ * with missing points. They take no part in it: the differences run over the
+ * present values only.
  */
 const undoSpatialDifferencing = (
 	integers: Float64Array,
-	missing: Uint8Array | undefined,
+	missing: Uint8Array,
 	order: number,
 	first1: number,
 	first2: number,
 	minimum: number
 ): void => {
-	if (order !== 1 && order !== 2) {
-		throw new Error(`GRIB spatial differencing of order ${order} is not supported`);
+	const present = new Int32Array(integers.length);
+	let n = 0;
+	for (let i = 0; i < integers.length; i++) {
+		if (!missing[i]) present[n++] = i;
 	}
-
-	// Indices of the values taking part, which is all of them without a bitmap
-	// inside the data (the common case, handled without an index array)
-	let present: Int32Array | undefined;
-	let n = integers.length;
-	if (missing) {
-		present = new Int32Array(integers.length);
-		n = 0;
-		for (let i = 0; i < integers.length; i++) {
-			if (!missing[i]) present[n++] = i;
-		}
-	}
-	const at = (i: number) => (present ? present[i] : i);
 
 	if (n === 0) return;
-	integers[at(0)] = first1;
+	integers[present[0]] = first1;
 	if (order === 1) {
 		for (let i = 1; i < n; i++) {
-			integers[at(i)] += minimum + integers[at(i - 1)];
+			integers[present[i]] += minimum + integers[present[i - 1]];
 		}
 	} else {
-		if (n > 1) integers[at(1)] = first2;
+		if (n > 1) integers[present[1]] = first2;
 		for (let i = 2; i < n; i++) {
-			integers[at(i)] += minimum + 2 * integers[at(i - 1)] - integers[at(i - 2)];
+			integers[present[i]] += minimum + 2 * integers[present[i - 1]] - integers[present[i - 2]];
 		}
 	}
 };
@@ -489,13 +655,18 @@ const CCSDS_SEGMENT_BLOCKS = 64;
  * unsigned samples, each coded as its difference from the one before
  * (preprocessing), in blocks that each pick the cheapest of four codes. Every
  * `ccsdsReferenceInterval` blocks the first sample is stored as it is.
+ *
+ * A block is first read into `mapped`, the coded differences of its samples,
+ * and then turned into samples in one place: small differences alternate in
+ * sign (0, -1, 1, -2, ...), larger ones can only point away from the nearer
+ * end of the value range. Samples past the declared count pad the last block
+ * and are dropped.
  */
 const unpackCcsds = (data: Uint8Array, repr: DataRepresentation): Float32Array => {
 	const count = repr.numberOfValues;
 	const bitsPerSample = repr.bitsPerValue;
-	const integers = new Float64Array(count);
 	// A constant field has no data: every value is the reference value
-	if (bitsPerSample === 0) return scaleValues(integers, undefined, repr);
+	if (bitsPerSample === 0) return scaleValues(new Float64Array(count), undefined, repr);
 
 	const flags = repr.ccsdsFlags;
 	if (
@@ -514,72 +685,32 @@ const unpackCcsds = (data: Uint8Array, repr: DataRepresentation): Float32Array =
 	}
 
 	const reader = new BitReader(data);
+	const { bytes } = reader;
 	const idBits = bitsPerSample > 16 ? 5 : bitsPerSample > 8 ? 4 : 3;
 	const uncompressedId = 2 ** idBits - 1;
 	const maximum = 2 ** bitsPerSample - 1;
 	const middle = 2 ** (bitsPerSample - 1);
 
+	const integers = new Float64Array(count);
+	const mapped = new Float64Array(blockSize);
+	const codes = new Float64Array(blockSize);
 	let written = 0;
 	let previous = 0;
-	// Stores a sample given as its mapped difference from the previous one:
-	// small differences alternate in sign (0, -1, 1, -2, ...), larger ones can
-	// only point away from the nearer end of the value range. Samples past
-	// the declared count pad the last block and are dropped.
-	const put = (mapped: number): void => {
-		if (written >= count) return;
-		const half = Math.ceil(mapped / 2);
-		const upper = previous >= middle;
-		if (half <= (upper ? maximum - previous : previous)) {
-			previous += mapped % 2 ? -half : half;
-		} else {
-			previous = upper ? maximum - mapped : mapped;
-		}
-		integers[written++] = previous;
-	};
-	const putReference = (): void => {
-		previous = reader.read(bitsPerSample);
-		if (written < count) integers[written++] = previous;
-	};
-
-	const high = new Float64Array(blockSize);
 	while (written < count) {
 		for (let block = 0; block < interval && written < count;) {
-			// The first block of an interval holds the reference sample
+			// The first block of an interval holds the reference sample, which
+			// follows the block's code and stands in for its first sample
 			const first = block === 0;
+			const samples = blockSize - (first ? 1 : 0);
 			const id = reader.read(idBits);
-			if (id === uncompressedId) {
-				// Every sample as it is, the first one being the reference
-				if (first) putReference();
-				for (let i = first ? 1 : 0; i < blockSize; i++) put(reader.read(bitsPerSample));
-				block++;
-			} else if (id > 0) {
-				// Sample splitting: the high bits of each sample in unary,
-				// then the `id - 1` low bits of each
-				const low = id - 1;
-				const samples = blockSize - (first ? 1 : 0);
-				if (first) putReference();
-				for (let i = 0; i < samples; i++) high[i] = reader.readUnary();
-				for (let i = 0; i < samples; i++) {
-					put(low > 0 ? high[i] * 2 ** low + reader.read(low) : high[i]);
-				}
-				block++;
-			} else if (reader.read(1) === 1) {
-				// Second extension: one unary code for each pair of samples,
-				// numbering the pairs by their sum and then by the second one
-				if (first) putReference();
-				for (let i = first ? 1 : 0; i < blockSize; i += 2 - (i % 2)) {
-					const code = reader.readUnary();
-					let sum = 0;
-					while (((sum + 1) * (sum + 2)) / 2 <= code) sum++;
-					const second = code - (sum * (sum + 1)) / 2;
-					// The reference sample stands in for the first of its pair
-					if (i % 2 === 0) put(sum - second);
-					put(second);
-				}
-				block++;
-			} else {
+			const zeroBlocks = id === 0 && reader.read(1) === 0;
+			if (first) {
+				previous = reader.read(bitsPerSample);
+				integers[written++] = previous;
+			}
+
+			if (zeroBlocks) {
 				// A run of blocks whose samples all repeat the one before
-				if (first) putReference();
 				let blocks = reader.readUnary() + 1;
 				if (blocks === CCSDS_REST_OF_SEGMENT) {
 					blocks = Math.min(
@@ -589,11 +720,72 @@ const unpackCcsds = (data: Uint8Array, repr: DataRepresentation): Float32Array =
 				} else if (blocks > CCSDS_REST_OF_SEGMENT) {
 					blocks--;
 				}
-				for (let i = blocks * blockSize - (first ? 1 : 0); i > 0 && written < count; i--) {
-					integers[written++] = previous;
-				}
+				const end = Math.min(count, written + blocks * blockSize - (first ? 1 : 0));
+				integers.fill(previous, written, end);
+				written = end;
 				block += blocks;
+				continue;
 			}
+
+			if (id === uncompressedId) {
+				// Every sample as it is
+				for (let i = 0; i < samples; i++) mapped[i] = reader.read(bitsPerSample);
+			} else if (id > 0) {
+				// Sample splitting: the high bits of each sample in unary, then
+				// the `id - 1` low bits of each
+				const low = id - 1;
+				readUnaryRun(reader, mapped, samples);
+				if (low > 0) {
+					reader.need(samples * low);
+					const drop = 32 - low;
+					const scale = 2 ** low;
+					const perWindow = (32 / low) | 0;
+					let position = reader.position;
+					for (let i = 0; i < samples;) {
+						let window = peek32(bytes, position);
+						const stop = Math.min(samples, i + perWindow);
+						position += (stop - i) * low;
+						for (; i < stop; i++) {
+							mapped[i] = mapped[i] * scale + (window >>> drop);
+							window <<= low;
+						}
+					}
+					reader.position = position;
+				}
+			} else {
+				// Second extension: one unary code for each pair of samples,
+				// numbering the pairs by their sum and then by the second one.
+				// The reference sample stands in for the first of its pair.
+				const pairs = Math.ceil(blockSize / 2);
+				readUnaryRun(reader, codes, pairs);
+				let filled = 0;
+				for (let i = first ? 1 : 0, pair = 0; i < blockSize; i += 2 - (i % 2), pair++) {
+					const code = codes[pair];
+					let sum = 0;
+					while (((sum + 1) * (sum + 2)) / 2 <= code) sum++;
+					const second = code - (sum * (sum + 1)) / 2;
+					if (i % 2 === 0) mapped[filled++] = sum - second;
+					mapped[filled++] = second;
+				}
+			}
+
+			const end = Math.min(samples, count - written);
+			for (let i = 0; i < end; i++) {
+				const value = mapped[i];
+				// `& 1` and not `% 2`: the remainder of a double is a slow call
+				const odd = value & 1;
+				const half = (value + odd) * 0.5;
+				const upper = previous >= middle;
+				if (half <= (upper ? maximum - previous : previous)) {
+					// The sign as a factor: the low bit is as good as random, and a
+					// branch on it is mispredicted every other sample
+					previous += half * (1 - 2 * odd);
+				} else {
+					previous = upper ? maximum - value : value;
+				}
+				integers[written++] = previous;
+			}
+			block++;
 		}
 	}
 

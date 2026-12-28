@@ -146,6 +146,9 @@ export const ecmwfStoredVariables = (records: GribIndexRecord[]): Set<string> =>
 
 export const ecmwfProduct: GribProduct = {
 	name: 'ECMWF',
+	// The open data is licensed CC BY 4.0, which asks for this credit
+	attribution:
+		'<a href="https://www.ecmwf.int/en/forecasts/datasets/open-data">© ECMWF</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>)',
 	fileUrl: (indexUrl) => indexUrl.replace(/\.index$/, '.grib2'),
 	parseIndex: parseEcmwfIndex,
 	variable: ecmwfGribVariable,

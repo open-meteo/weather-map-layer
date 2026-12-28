@@ -22,6 +22,8 @@ export interface GribVariable {
 export interface GribProduct {
 	/** The producer, for error messages. */
 	name: string;
+	/** Credit of the producer's data, as HTML for a map's attribution. */
+	attribution: string;
 	/** The GRIB file an index URL belongs to. */
 	fileUrl(indexUrl: string): string;
 	parseIndex(text: string): GribIndexRecord[];

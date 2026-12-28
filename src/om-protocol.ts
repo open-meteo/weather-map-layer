@@ -9,7 +9,7 @@ import { COLOR_SCALES_WITH_ALIASES as defaultColorScales } from './utils/styling
 import { domainOptions as defaultDomainOptions } from './domains';
 import { GridFactory } from './grids/index';
 import { setGeometryBuilder } from './grids/latband/geometry';
-import { defaultFileReaderConfig } from './om-file-reader';
+import { defaultFileReaderConfig, isGribIndexUrl } from './om-file-reader';
 import {
 	DEFAULT_MAX_STATES_WITH_DATA,
 	ensureData,
@@ -77,7 +77,15 @@ export const omProtocol = async (
 	// are never requested (hidden layer, out of view).
 	if (params.type == 'json') {
 		return {
-			data: await getTilejson(params.url, request.dataOptions, request.clippingOptions)
+			data: await getTilejson(
+				params.url,
+				request.dataOptions,
+				request.clippingOptions,
+				// An indexed GRIB file is another producer's data, credited as well
+				isGribIndexUrl(request.baseUrl)
+					? await instance.omFileReader.gribAttribution(request.baseUrl)
+					: undefined
+			)
 		};
 	}
 
@@ -248,7 +256,8 @@ const requestTile = async (
 const getTilejson = async (
 	fullUrl: string,
 	dataOptions: DataIdentityOptions,
-	clippingOptions?: ResolvedClippingOptions
+	clippingOptions?: ResolvedClippingOptions,
+	producerAttribution?: string
 ): Promise<TileJSON> => {
 	// We initialize the grid with the ranges set to null, because we want to find out the maximum bounds of this grid
 	await GridFactory.preload(dataOptions.domain.grid);
@@ -263,7 +272,14 @@ const getTilejson = async (
 	return {
 		tilejson: '3.0.0',
 		tiles: [fullUrl + '/{z}/{x}/{y}'],
-		attribution: '<a href="https://open-meteo.com/en/licence#maps">© Open-Meteo</a>',
+		// Open-Meteo's own credit stays on every source; the separator is the
+		// one MapLibre puts between the attributions of different sources
+		attribution: [
+			'<a href="https://open-meteo.com/en/licence#maps">© Open-Meteo</a>',
+			producerAttribution
+		]
+			.filter(Boolean)
+			.join(' | '),
 		minzoom: 0,
 		maxzoom: 12,
 		bounds: bounds

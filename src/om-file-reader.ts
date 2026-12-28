@@ -358,7 +358,14 @@ export class WeatherMapLayerFileReader {
 			// GRIB stores precipitation as a rate, so the per-step sums the
 			// `.om` files hold, and the time step dividing them, do not apply
 			const gribReader = await this.loadGribReader();
-			return gribReader.readVariable(omUrl, variable, ranges, signal, read.deltaTimeHours);
+			return gribReader.readVariable(
+				omUrl,
+				variable,
+				ranges,
+				signal,
+				read.deltaTimeHours,
+				read.domain
+			);
 		}
 
 		const accumulated = variableIsAccumulated(variable);
@@ -431,6 +438,11 @@ export class WeatherMapLayerFileReader {
 	async warmFile(omUrl: string): Promise<void> {
 		if (isGribIndexUrl(omUrl)) return (await this.loadGribReader()).warmIndex(omUrl);
 		await this.withReader(omUrl, async () => {});
+	}
+
+	/** The credit of the producer of the GRIB file behind an index URL, as HTML. */
+	async gribAttribution(indexUrl: string): Promise<string> {
+		return (await this.loadGribReader()).attribution(indexUrl);
 	}
 
 	/** Drop all memoized backends and GRIB inventories, forcing fresh metadata requests. */

@@ -21,7 +21,7 @@ import { decodeGrib2, toSouthWestOrigin } from './grib2-decoder';
 import { type GribIndexRecord, gribRecordRange } from './grib-index';
 import { type GribProduct, type GribVariable, gribProductOf } from './grib-product';
 
-import type { Data, DimensionRange } from '../types';
+import type { Data, DimensionRange, Domain } from '../types';
 
 export interface GribReaderConfig {
 	useSAB: boolean;
@@ -81,23 +81,40 @@ export class GribFileReader {
 	 * claims the variable. Precipitation and showers are read from rates, so
 	 * they are per hour without a time step, and `deltaTimeHours` is only
 	 * handed to rules asking for it.
+	 *
+	 * `domain` is the one the caller places the values with. Nothing in an
+	 * index URL ties it to the file, so a field of another size than its grid
+	 * is rejected: cut to the ranges of the wrong grid, it would be drawn as a
+	 * stretched corner of the field without any sign of an error.
 	 */
 	async readVariable(
 		indexUrl: string,
 		variable: string,
 		ranges: DimensionRange[] | null,
 		signal?: AbortSignal,
-		deltaTimeHours?: number
+		deltaTimeHours?: number,
+		domain?: Domain
 	): Promise<Data> {
 		const source = await this.openSource(indexUrl, variable, signal);
 		const derivation = resolveDerivation(
 			this.config.derivationRules,
 			variable,
 			source.stored,
-			deltaTimeHours
+			deltaTimeHours,
+			false,
+			domain
 		);
 		const names = derivation ? derivation.sourceVars : [variable];
 		const fields = await Promise.all(names.map((name) => this.readField(source, name, signal)));
+		if (domain) {
+			const { nx, ny } = domain.grid;
+			const other = fields.find((field) => field.nx !== nx || field.ny !== ny);
+			if (other) {
+				throw new Error(
+					`The GRIB file holds a ${other.nx}x${other.ny} grid, the domain ${domain.value} a ${nx}x${ny} one`
+				);
+			}
+		}
 		// Rules work per cell, so they run on the requested range only
 		const sliced = fields.map((field) => sliceField(field, ranges, this.config.useSAB));
 		if (derivation) {
@@ -118,6 +135,11 @@ export class GribFileReader {
 		);
 		const names = derivation ? derivation.sourceVars : [variable];
 		await Promise.all(names.map((name) => this.readField(source, name, signal)));
+	}
+
+	/** The credit of the data behind an index URL, as HTML for a map's attribution. */
+	attribution(indexUrl: string): string {
+		return productOf(indexUrl).attribution;
 	}
 
 	/** Fetch the inventory, so a later read only pays for its message. */
@@ -272,11 +294,16 @@ export class GribFileReader {
 		signal: AbortSignal
 	): Promise<DecodedField> {
 		const response = await this.fetchWithRetries(record.fileUrl, gribRecordRange(record), signal);
-		let bytes = new Uint8Array(await response.arrayBuffer());
-		// A server ignoring the Range header sends the whole file
-		if (response.status === 200) {
-			bytes = bytes.subarray(record.offset, record.end === undefined ? undefined : record.end + 1);
+		// Any other success is the whole file, from a server or proxy that
+		// ignores the Range header: several hundred megabytes for one field,
+		// so the download is dropped before its body is read
+		if (response.status !== 206) {
+			void response.body?.cancel().catch(() => {});
+			throw new Error(
+				`${record.fileUrl} was not served as a byte range (HTTP ${response.status}): an indexed GRIB file needs a server that honours Range requests`
+			);
 		}
+		const bytes = new Uint8Array(await response.arrayBuffer());
 
 		const field = decodeGrib2(bytes);
 		const values = toSouthWestOrigin(field);

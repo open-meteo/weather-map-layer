@@ -188,6 +188,20 @@ describe('Request Options', () => {
 			expect(fileAndVariableKey).toContain('domain=ncep_gfs025');
 		});
 
+		it('keeps the domain of the path, and rejects a domain parameter contradicting it', async () => {
+			const settings = createTestSettings({
+				domainOptions: [createTestDomain('domain1'), createTestDomain('domain2')]
+			});
+			const url = 'om://https://example.com/data_spatial/domain1/file.om?variable=temperature';
+
+			expect(parseRequest(url + '&domain=domain1', settings).dataOptions.domain.value).toBe(
+				'domain1'
+			);
+			expect(() => parseRequest(url + '&domain=domain2', settings)).toThrow(
+				'domain1 in its path but domain2 in its domain parameter'
+			);
+		});
+
 		it('throws for missing variable', async () => {
 			const domainOptions = [createTestDomain('domain1')];
 			const settings = createTestSettings({ domainOptions });

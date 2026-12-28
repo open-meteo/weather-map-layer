@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type SyntheticMessage, buildGrib2Message } from './grib2-fixtures';
 
+import type { Domain } from '../types';
+
 const BUCKET = 'https://bucket.example/gfs.20261027/00/atmos/';
 const PGRB2 = BUCKET + 'gfs.t00z.pgrb2.0p25.f003';
 const PGRB2B = BUCKET + 'gfs.t00z.pgrb2b.0p25.f003';
@@ -145,6 +147,32 @@ describe('GribFileReader', () => {
 		).rejects.toThrow('does not match');
 	});
 
+	it('rejects a file whose grid is not that of the domain', async () => {
+		serve({
+			[PGRB2]: buildFile({ 'TMP:2 m above ground:3 hour fcst': message([1, 2, 3, 4, 5, 6, 7, 8]) })
+		});
+		const domain = (nx: number, ny: number) =>
+			({ value: 'test_domain', grid: { type: 'regular', nx, ny } }) as Domain;
+		const read = (of: Domain) =>
+			createReader().readVariable(
+				PGRB2 + '.idx',
+				'temperature_2m',
+				// A corner that also exists in the larger grid, so only the size tells
+				[
+					{ start: 0, end: 1 },
+					{ start: 0, end: 2 }
+				],
+				undefined,
+				undefined,
+				of
+			);
+
+		await expect(read(domain(2, 1))).rejects.toThrow(
+			'holds a 4x2 grid, the domain test_domain a 2x1 one'
+		);
+		expect((await read(domain(4, 2))).values).toHaveLength(2);
+	});
+
 	it('derives through the rules, reading each source message once', async () => {
 		serve({
 			[PGRB2]: buildFile({
@@ -222,7 +250,7 @@ describe('GribFileReader', () => {
 		);
 	});
 
-	it('cuts the message itself out of a response to an ignored Range header', async () => {
+	it('rejects a response to an ignored Range header instead of taking the whole file', async () => {
 		serve(
 			{
 				[PGRB2]: buildFile({
@@ -235,9 +263,9 @@ describe('GribFileReader', () => {
 			false
 		);
 
-		const data = await createReader().readVariable(PGRB2 + '.idx', 'temperature_2m', null);
-
-		expect(rounded(data.values)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+		await expect(
+			createReader().readVariable(PGRB2 + '.idx', 'temperature_2m', null)
+		).rejects.toThrow('not served as a byte range (HTTP 200)');
 	});
 
 	it('asks only once for a file the server does not have', async () => {
@@ -293,6 +321,13 @@ describe('WeatherMapLayerFileReader with an index URL', () => {
 		const data = await reader.readVariable(PGRB2 + '.idx', 'temperature_2m');
 
 		expect(rounded(data.values)).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
+	});
+
+	it('credits the producer of the GRIB file', async () => {
+		const reader = new WeatherMapLayerFileReader({ useSAB: false, retries: 0 });
+
+		expect(await reader.gribAttribution(PGRB2 + '.idx')).toContain('NOAA GFS');
+		expect(await reader.gribAttribution(BUCKET + 'step.index')).toContain('ECMWF');
 	});
 
 	it('reads precipitation without a time step, as GFS stores a rate', async () => {

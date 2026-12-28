@@ -181,6 +181,8 @@ export const gfsCompanionIndexUrls = (indexUrl: string): string[] =>
 
 export const gfsProduct: GribProduct = {
 	name: 'GFS',
+	// A work of the US government, in the public domain; credited as its source
+	attribution: '<a href="https://registry.opendata.aws/noaa-gfs-bdp-pds/">NOAA GFS</a>',
 	// The GRIB file is the index URL without the `.idx` suffix, as NCEP lays them out
 	fileUrl: (indexUrl) => indexUrl.slice(0, -'.idx'.length),
 	parseIndex: parseGribIndex,
