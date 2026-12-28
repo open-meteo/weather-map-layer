@@ -17,7 +17,10 @@ const PGRB2B = BUCKET + 'gfs.t00z.pgrb2b.0p25.f003';
 // A 4 x 2 global grid: columns at 0°, 90°, 180°, 270°, rows at 45° N and 45° S
 const grid = { ni: 4, nj: 2, lat1: 45, lon1: 0, di: 90, dj: 90 };
 /** A field in scan order, so that `[a, b, c, d, e, f, g, h]` reads south-west first as `[g, h, e, f, c, d, a, b]`. */
-const message = (values: number[], decimalScale = 2): Partial<SyntheticMessage> => ({
+const message = (
+	values: number[],
+	decimalScale = 2
+): Pick<SyntheticMessage, 'values' | 'decimalScale'> => ({
 	values,
 	decimalScale
 });
@@ -48,7 +51,10 @@ const rounded = (values: Float32Array | undefined, decimals = 2): number[] =>
 let requests: [string, string | undefined][];
 
 /** Serves `files` (GRIB bytes by URL) with their `.idx` inventories, honouring `Range`. */
-const serve = (files: Record<string, { file: Uint8Array; index: string }>, rangeSupport = true) => {
+const serve = (
+	files: Record<string, { file: Uint8Array<ArrayBuffer>; index: string }>,
+	rangeSupport = true
+) => {
 	vi.stubGlobal(
 		'fetch',
 		vi.fn(async (url: string, init?: RequestInit) => {
@@ -232,6 +238,16 @@ describe('GribFileReader', () => {
 		const data = await createReader().readVariable(PGRB2 + '.idx', 'temperature_2m', null);
 
 		expect(rounded(data.values)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+	});
+
+	it('asks only once for a file the server does not have', async () => {
+		serve({});
+
+		// The reader's one retry is for network and server errors
+		await expect(
+			createReader().readVariable(PGRB2 + '.idx', 'temperature_2m', null)
+		).rejects.toThrow('404');
+		expect(requests).toEqual([[PGRB2 + '.idx', undefined]]);
 	});
 
 	it('fails a read whose signal is aborted', async () => {

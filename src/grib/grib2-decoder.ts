@@ -96,6 +96,9 @@ export const decodeGrib2 = (bytes: Uint8Array): Grib2Field => {
 	while (position + 4 <= totalLength) {
 		if (view.getUint32(position) === END_MAGIC) break;
 		const length = view.getUint32(position);
+		// Its length and number are the least a section holds; a shorter one
+		// (corrupt bytes) would never move the position on
+		if (length < 5) throw new Error(`Corrupt GRIB message: a section of ${length} bytes`);
 		const number = bytes[position + 4];
 		const section = bytes.subarray(position, position + length);
 		switch (number) {

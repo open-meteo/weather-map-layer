@@ -284,6 +284,22 @@ describe('decodeGrib2', () => {
 			expect(() => decodeGrib2(message.subarray(0, message.length - 20))).toThrow('Truncated');
 		});
 
+		it('rejects a section too short to hold its length and number', () => {
+			const message = buildGrib2Message({
+				ni: 2,
+				nj: 1,
+				lat1: 0,
+				lon1: 0,
+				di: 1,
+				dj: 1,
+				values: [1, 2]
+			});
+			// The length of section 1, right after the 16-byte indicator: at zero
+			// the walk over the sections would stay on it forever
+			message.fill(0, 16, 20);
+			expect(() => decodeGrib2(message)).toThrow('Corrupt GRIB message');
+		});
+
 		it('names an unsupported data representation template', () => {
 			const message = buildGrib2Message({
 				ni: 2,

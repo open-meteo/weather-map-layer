@@ -169,8 +169,11 @@ export class GribFileReader {
 			pending = this.fetchWithRetries(indexUrl)
 				.then((response) => response.text())
 				.then((text) => product.parseIndex(text).map((record) => ({ ...record, fileUrl })));
-			// A failed fetch is not kept, so the next read retries it
-			pending.catch(() => this.indexes.delete(indexUrl));
+			// A failed fetch is not kept, so the next read retries it. Only its
+			// own entry: by then the URL may hold a newer fetch.
+			pending.catch(() => {
+				if (this.indexes.get(indexUrl) === pending) this.indexes.delete(indexUrl);
+			});
 			this.indexes.set(indexUrl, pending);
 			if (this.indexes.size > INDEX_CACHE_MAX) {
 				this.indexes.delete(this.indexes.keys().next().value!);
@@ -215,6 +218,9 @@ export class GribFileReader {
 			created.promise.then(
 				(field) => {
 					created.settled = true;
+					// An entry `clear` dropped while it loaded is not cached, and
+					// counting its bytes would shrink the budget for good
+					if (this.fields.get(key) !== created) return;
 					created.bytes = field.values.byteLength;
 					this.fieldBytes += created.bytes;
 					this.evictFields(key);
@@ -298,16 +304,22 @@ export class GribFileReader {
 		signal?: AbortSignal
 	): Promise<Response> {
 		for (let attempt = 0; ; attempt++) {
+			const last = attempt >= this.config.retries;
+			let response: Response;
 			try {
-				const response = await fetch(url, {
+				response = await fetch(url, {
 					headers: range ? { Range: range } : undefined,
 					signal
 				});
-				if (response.ok) return response;
-				const error = new Error(`Failed to fetch ${url}: ${response.status}`);
-				if (response.status < 500 || attempt >= this.config.retries) throw error;
 			} catch (error) {
-				if (signal?.aborted || attempt >= this.config.retries) throw error;
+				if (signal?.aborted || last) throw error;
+				continue;
+			}
+			if (response.ok) return response;
+			// Outside the `try`: a client error thrown inside it would be caught
+			// as a network error and retried
+			if (response.status < 500 || last) {
+				throw new Error(`Failed to fetch ${url}: ${response.status}`);
 			}
 		}
 	}
