@@ -26,10 +26,7 @@ export {
 } from './derivation-rules';
 export { getCachedResolvedClipping } from './utils/parse-request';
 export { getColor, getColorScale } from './utils/styling';
-export { isGribIndexUrl } from './grib/grib-file-reader';
-export { parseGribIndex } from './grib/grib-index';
-export { gfsGribVariable, gfsStoredVariables } from './grib/gfs';
-export { ecmwfGribVariable, ecmwfStoredVariables, parseEcmwfIndex } from './grib/ecmwf';
+export { isGribIndexUrl } from './om-file-reader';
 
 // Classes
 
@@ -91,7 +88,4 @@ export type {
 
 export type { DerivationContext, VariableDerivationRule } from './derivation-rules';
 export type { ReadContext, WeatherMapLayerFileReader } from './om-file-reader';
-export type { GribIndexRecord, GribStepKind } from './grib/grib-index';
-export type { GfsGribVariable } from './grib/gfs';
-export type { GribVariable } from './grib/grib-product';
 export type { BlockCache } from '@openmeteo/file-reader';

@@ -38,6 +38,7 @@ export interface GribProduct {
 	companionIndexUrls(indexUrl: string): string[];
 }
 
+// `isGribIndexUrl` of the file reader has to pass every suffix listed here
 const PRODUCTS: [indexSuffix: string, product: GribProduct][] = [
 	['.idx', gfsProduct],
 	['.index', ecmwfProduct]

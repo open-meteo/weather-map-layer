@@ -29,9 +29,6 @@ export interface GribReaderConfig {
 	derivationRules: VariableDerivationRule[];
 }
 
-/** Whether a data URL names a GRIB index file rather than an `.om` file. */
-export const isGribIndexUrl = (url: string): boolean => gribProductOf(url) !== undefined;
-
 const productOf = (indexUrl: string): GribProduct => {
 	const product = gribProductOf(indexUrl);
 	if (!product) throw new Error(`Not a GRIB index URL: ${indexUrl}`);

@@ -10,7 +10,8 @@ import {
 	ecmwfStoredVariables,
 	parseEcmwfIndex
 } from '../grib/ecmwf';
-import { GribFileReader, isGribIndexUrl } from '../grib/grib-file-reader';
+import { GribFileReader } from '../grib/grib-file-reader';
+import { isGribIndexUrl } from '../om-file-reader';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildGrib2Message } from './grib2-fixtures';

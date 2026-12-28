@@ -74,7 +74,7 @@ export const getProtocolInstance = (settings: OmProtocolSettings): OmProtocolIns
 
 export const clearBlockCache = async (): Promise<void> => {
 	await omProtocolInstance?.omFileReader.cache.clear();
-	omProtocolInstance?.omFileReader.gribReader.clear();
+	omProtocolInstance?.omFileReader.clearGribCache();
 	omProtocolInstance?.stateByKey.clear();
 };
 

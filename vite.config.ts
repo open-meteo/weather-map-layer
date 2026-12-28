@@ -21,7 +21,10 @@ export default defineConfig({
 			// on the first data read and is cached on its own.
 			// The GPU layer is its own entry (`…/gpu`); the modules both entries use
 			// land in shared chunks, so they keep one protocol state between them.
-			input: { index: 'src/index.ts', gpu: 'src/gpu/index.ts' },
+			// The GRIB helpers are one too (`…/grib`), which keeps their variable
+			// tables out of the main entry; the GRIB reader itself is a chunk the
+			// file reader imports on the first index URL.
+			input: { index: 'src/index.ts', gpu: 'src/gpu/index.ts', grib: 'src/grib/index.ts' },
 			output: {
 				entryFileNames: '[name].mjs',
 				chunkFileNames: '[name].mjs',

@@ -15,7 +15,7 @@ import {
 	resolveDerivation,
 	variableIsAccumulated
 } from './derivation-rules';
-import { GribFileReader, isGribIndexUrl } from './grib/grib-file-reader';
+import type { GribFileReader } from './grib/grib-file-reader';
 
 import type { Data, DimensionRange, Domain } from './types';
 
@@ -90,6 +90,16 @@ export interface ReadContext {
 	runs?: DimensionRange[];
 }
 
+/**
+ * Whether a data URL names a GRIB index file rather than an `.om` file: an
+ * NCEP `.idx` inventory or an ECMWF `.index` file. The suffixes repeat those
+ * of the products in grib/grib-product.ts instead of being imported from
+ * there: a static import would put the GRIB code into this chunk, and a
+ * module shared with the `…/grib` entry would become a chunk of its own that
+ * every page fetches.
+ */
+export const isGribIndexUrl = (url: string): boolean => /\.(?:idx|index)$/.test(url);
+
 export const defaultFileReaderConfig: Required<
 	Omit<FileReaderConfig, 'cache' | 'derivationRules'>
 > = {
@@ -109,8 +119,12 @@ export class WeatherMapLayerFileReader {
 	readonly config: Required<Omit<FileReaderConfig, 'cache'>>;
 	/** Memoizes one backend per URL, so repeat reads skip the HEAD request. */
 	private readonly backendPool: OmHttpBackendPool;
-	/** Reads the GRIB index URLs; holds its own inventory and field caches. */
-	readonly gribReader: GribFileReader;
+	/**
+	 * Reads the GRIB index URLs; holds its own inventory and field caches.
+	 * Unset until the first such URL: its code is a chunk of its own, which a
+	 * page showing `.om` files only never downloads.
+	 */
+	private gribReader?: Promise<GribFileReader>;
 
 	constructor(config: FileReaderConfig = {}) {
 		this.config = {
@@ -131,12 +145,23 @@ export class WeatherMapLayerFileReader {
 				retries: this.config.retries
 			}
 		});
+	}
 
-		this.gribReader = new GribFileReader({
-			useSAB: this.config.useSAB,
-			retries: this.config.retries,
-			derivationRules: this.config.derivationRules
-		});
+	private loadGribReader(): Promise<GribFileReader> {
+		this.gribReader ??= import('./grib/grib-file-reader').then(
+			({ GribFileReader }) =>
+				new GribFileReader({
+					useSAB: this.config.useSAB,
+					retries: this.config.retries,
+					derivationRules: this.config.derivationRules
+				}),
+			(error) => {
+				// Not kept, so the next read asks for the chunk again
+				this.gribReader = undefined;
+				throw error;
+			}
+		);
+		return this.gribReader;
 	}
 
 	/**
@@ -332,7 +357,8 @@ export class WeatherMapLayerFileReader {
 		if (isGribIndexUrl(omUrl)) {
 			// GRIB stores precipitation as a rate, so the per-step sums the
 			// `.om` files hold, and the time step dividing them, do not apply
-			return this.gribReader.readVariable(omUrl, variable, ranges, signal, read.deltaTimeHours);
+			const gribReader = await this.loadGribReader();
+			return gribReader.readVariable(omUrl, variable, ranges, signal, read.deltaTimeHours);
 		}
 
 		const accumulated = variableIsAccumulated(variable);
@@ -366,7 +392,8 @@ export class WeatherMapLayerFileReader {
 	): Promise<void> {
 		if (isGribIndexUrl(omUrl)) {
 			// A GRIB message is fetched whole, so the ranges play no part
-			return this.gribReader.prefetchVariable(omUrl, variable, signal);
+			const gribReader = await this.loadGribReader();
+			return gribReader.prefetchVariable(omUrl, variable, signal);
 		}
 		await this.withReader(omUrl, async (reader) => {
 			const derivation = await this.resolveFileDerivation(reader, variable, {}, true);
@@ -402,14 +429,25 @@ export class WeatherMapLayerFileReader {
 	 * read only pays for its data blocks. No variable data is requested.
 	 */
 	async warmFile(omUrl: string): Promise<void> {
-		if (isGribIndexUrl(omUrl)) return this.gribReader.warmIndex(omUrl);
+		if (isGribIndexUrl(omUrl)) return (await this.loadGribReader()).warmIndex(omUrl);
 		await this.withReader(omUrl, async () => {});
 	}
 
 	/** Drop all memoized backends and GRIB inventories, forcing fresh metadata requests. */
 	clearBackends(): void {
 		this.backendPool.clear();
-		this.gribReader.clear();
+		this.clearGribCache();
+	}
+
+	/**
+	 * Drop the GRIB inventories and decoded fields. A reader still loading has
+	 * cached nothing yet, and one that failed to load never will.
+	 */
+	clearGribCache(): void {
+		this.gribReader?.then(
+			(reader) => reader.clear(),
+			() => {}
+		);
 	}
 }
 

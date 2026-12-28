@@ -13,6 +13,10 @@
 		"./gpu": {
 			"types": "./dist/gpu/index.d.ts",
 			"import": "./dist/gpu.mjs"
+		},
+		"./grib": {
+			"types": "./dist/grib/index.d.ts",
+			"import": "./dist/grib.mjs"
 		}
 	},
 	"repository": {

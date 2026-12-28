@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<title>Open-Meteo Weather Map Layer - ECMWF Archive (indexed GRIB2) Example</title>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.10.0/dist/maplibre-gl.css" />
+		<style>
+			html,
+			body,
+			#map {
+				margin: 0;
+				padding: 0;
+				height: 100%;
+			}
+			#controls {
+				position: absolute;
+				top: 12px;
+				left: 12px;
+				z-index: 1;
+				background: rgba(255, 255, 255, 0.92);
+				padding: 10px 12px;
+				border-radius: 6px;
+				font-family: system-ui, sans-serif;
+				font-size: 14px;
+				box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+			}
+			#controls label {
+				display: block;
+			}
+			#controls label + label {
+				margin-top: 8px;
+			}
+			#controls input,
+			#controls select {
+				margin-left: 6px;
+			}
+			#controls small {
+				display: block;
+				margin-top: 8px;
+				color: #555;
+				font-size: 12px;
+				max-width: 320px;
+				word-break: break-all;
+			}
+		</style>
+	</head>
+	<body>
+		<div id="map"></div>
+		<div id="controls">
+			<label>
+				Run (UTC)
+				<input id="runDate" type="date" value="2026-12-09" min="2024-03-01" />
+				<select id="runHour">
+					<option value="00" selected>00</option>
+					<option value="06">06</option>
+					<option value="12">12</option>
+					<option value="18">18</option>
+				</select>
+			</label>
+			<label>
+				Forecast hour
+				<input id="forecastHour" type="number" value="3" min="0" max="360" step="3" />
+			</label>
+			<label>
+				Variable
+				<select id="variable">
+					<option value="temperature_2m" selected>Temperature (2 m)</option>
+					<option value="wind_speed_10m">Wind speed (10 m)</option>
+					<option value="precipitation">Precipitation</option>
+					<option value="cloud_cover">Cloud cover</option>
+					<option value="pressure_msl">Pressure (MSL)</option>
+					<option value="temperature_850hPa">Temperature (850 hPa)</option>
+					<option value="geopotential_height_500hPa">Geopotential height (500 hPa)</option>
+				</select>
+			</label>
+			<small id="urlNote"></small>
+		</div>
+		<script type="module">
+			import * as maplibregl from 'https://unpkg.com/maplibre-gl@6.10.0/dist/maplibre-gl.mjs';
+
+			const OMWeatherMapLayer = await import(
+				location.hostname === 'localhost'
+					? '../dist/index.mjs' // local development
+					: 'https://unpkg.com/@openmeteo/weather-map-layer@0.4.0/dist/index.mjs' // x-release-please-version
+			);
+
+			maplibregl.addProtocol('om', OMWeatherMapLayer.omProtocol);
+
+			const map = new maplibregl.Map({
+				container: 'map',
+				style: 'https://static-assets.open-meteo.com/map-assets/styles/minimal-planet-maps.json', // replace with your own style sheet
+				hash: true
+			});
+
+			// Google's mirror of ECMWF's open data keeps every IFS run as GRIB2
+			// files with `.index` files next to them (ECMWF's own portal,
+			// data.ecmwf.int, has the same layout but only the last four days);
+			// the protocol fetches only the bytes of the requested variable's
+			// message. The 0.25° files in this layout start in March 2024.
+			const BUCKET = 'https://storage.googleapis.com/ecmwf-open-data';
+			// Until this day the 06 and 18 UTC runs were published as the `scda`
+			// stream, the 00 and 12 UTC runs as `oper`; since then all four are `oper`
+			const OPER_AT_EVERY_CYCLE_SINCE = '20260512';
+
+			const runDateInput = document.getElementById('runDate');
+			const runHourSelect = document.getElementById('runHour');
+			const forecastHourInput = document.getElementById('forecastHour');
+			const variableSelect = document.getElementById('variable');
+			const urlNote = document.getElementById('urlNote');
+
+			function buildSourceUrl() {
+				const yyyymmdd = runDateInput.value.replaceAll('-', '');
+				const hh = runHourSelect.value;
+				const stream =
+					Number(hh) % 12 === 0 || yyyymmdd >= OPER_AT_EVERY_CYCLE_SINCE ? 'oper' : 'scda';
+				// One file per time step holds every level; the forecast hour is
+				// written without padding. Not every hour is a step of every run:
+				// the later ones are six hours apart, and the 06 and 18 UTC runs
+				// are shorter.
+				const file = `${yyyymmdd}${hh}0000-${Number(forecastHourInput.value)}h-${stream}-fc`;
+				const indexUrl = `${BUCKET}/${yyyymmdd}/${hh}z/ifs/0p25/${stream}/${file}.index`;
+				// The path has no Open-Meteo domain segment, so the grid is named
+				// in the query
+				return `om://${indexUrl}?domain=ecmwf_ifs025&variable=${variableSelect.value}`;
+			}
+
+			function addOmLayer() {
+				const url = buildSourceUrl();
+				urlNote.textContent = url;
+				if (map.getLayer('omFileLayer')) map.removeLayer('omFileLayer');
+				if (map.getSource('omFileSource')) map.removeSource('omFileSource');
+
+				map.addSource('omFileSource', { url, type: 'raster' });
+				map.addLayer(
+					{
+						id: 'omFileLayer',
+						type: 'raster',
+						source: 'omFileSource',
+						paint: { 'raster-opacity': 0.75 }
+					},
+					'waterway-tunnel'
+				);
+			}
+
+			map.on('load', addOmLayer);
+			for (const control of [runDateInput, runHourSelect, forecastHourInput, variableSelect]) {
+				control.addEventListener('change', addOmLayer);
+			}
+		</script>
+	</body>
+</html>
