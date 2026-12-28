@@ -12,11 +12,11 @@ workflows:
         - 'codecov/codecov-action@v7.1.1'
     '.github/workflows/plumber.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'getplumber/plumber@35d38449efa72a2192dc82fb9ff1fff9b169fd17'
+        - 'getplumber/plumber@09facb2dc36d715eaa31dc0a4a97008cde99cf5e'
     '.github/workflows/release-please.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
-        - 'googleapis/release-please-action@v5.0.2'
+        - 'googleapis/release-please-action@v5.0.4'
     '.github/workflows/semantic-pr-check.yaml':
         - 'amannn/action-semantic-pull-request@v6.1.4'
 dependencies:
@@ -57,9 +57,9 @@ dependencies:
         repo_id: 200299178
         uses:
             - 'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd'
-    'getplumber/plumber@35d38449efa72a2192dc82fb9ff1fff9b169fd17':
-        ref: 'v0.7.37'
-        commit: 'sha1-35d38449efa72a2192dc82fb9ff1fff9b169fd17'
+    'getplumber/plumber@09facb2dc36d715eaa31dc0a4a97008cde99cf5e':
+        ref: 'v0.7.39'
+        commit: 'sha1-09facb2dc36d715eaa31dc0a4a97008cde99cf5e'
         owner_id: 255179076
         repo_id: 1137327132
         uses:
@@ -70,8 +70,8 @@ dependencies:
         commit: 'sha1-915412ff23e8b7659517e607487dbeae018f2934'
         owner_id: 9919
         repo_id: 259445878
-    'googleapis/release-please-action@v5.0.2':
-        ref: 'v5.0.2'
-        commit: 'sha1-668c1de704f17c706ec89857d41bc761a4835d9a'
+    'googleapis/release-please-action@v5.0.4':
+        ref: 'v5.0.4'
+        commit: 'sha1-27f1e904f8f8f51ba798e71484ab92895a74d0dc'
         owner_id: 16785467
         repo_id: 262236530
