@@ -2,7 +2,6 @@ import {
 	BlockCache,
 	LruBlockCache,
 	OmDataType,
-	OmFileReadOptions,
 	type OmFileReader,
 	OmHttpBackendPool
 } from '@openmeteo/file-reader';
@@ -79,6 +78,16 @@ export interface ReadContext {
 	 * the domain it resolved from the URL.
 	 */
 	domain?: Domain;
+
+	/**
+	 * Runs [start, end) of the last dimension to read instead of all of it,
+	 * for a grid whose cells of a view lie scattered through the array (the
+	 * native ICON grids, see LatBandGrid.getCoveringRuns). The arrays keep the
+	 * length of the requested ranges, NaN outside the runs, so an index means
+	 * the same cell either way. The om protocol passes the runs of the current
+	 * bounds.
+	 */
+	runs?: DimensionRange[];
 }
 
 export const defaultFileReaderConfig: Required<
@@ -114,7 +123,7 @@ export class WeatherMapLayerFileReader {
 		};
 
 		// Use the injected cache, or fall back to an in-memory LRU cache
-		this.cache = config.cache ?? new LruBlockCache(64 * 1024, 128);
+		this.cache = config.cache ?? new LruBlockCache(32 * 1024, 256);
 
 		this.backendPool = new OmHttpBackendPool({
 			backendOptions: {
@@ -153,6 +162,57 @@ export class WeatherMapLayerFileReader {
 	}
 
 	/**
+	 * Reads `ranges` of a variable, or of its last dimension only `runs` (see
+	 * ReadContext.runs): each run is read on its own, widened to the file's
+	 * chunks, into an array of the full length that is NaN everywhere else,
+	 * so no runs at all (a view beside the grid) read nothing. Only a last
+	 * dimension standing alone (every other of length one) is read in runs;
+	 * runs that leave nothing out are a plain read.
+	 */
+	private async readArray(
+		variableReader: OmFileReader,
+		ranges: DimensionRange[],
+		runs: DimensionRange[] | undefined,
+		signal?: AbortSignal
+	): Promise<Float32Array> {
+		const last = ranges[ranges.length - 1];
+		const alone = ranges.slice(0, -1).every((range) => range.end - range.start === 1);
+		const pieces =
+			runs && alone ? chunkRuns(runs, last, variableReader.getChunkDimensions()) : undefined;
+		if (
+			!pieces ||
+			(pieces.length === 1 && pieces[0].end - pieces[0].start === last.end - last.start)
+		) {
+			return (await variableReader.read({
+				type: OmDataType.FloatArray,
+				ranges,
+				intoSAB: this.config.useSAB,
+				signal
+			})) as Float32Array;
+		}
+		const length = last.end - last.start;
+		const values = this.config.useSAB
+			? new Float32Array(new SharedArrayBuffer(4 * length))
+			: new Float32Array(length);
+		values.fill(NaN);
+		// Every run is waited for, also once one has failed: the caller disposes
+		// the reader as soon as this returns, under a read still in flight.
+		const reads = await Promise.allSettled(
+			pieces.map(async (piece) => {
+				const part = (await variableReader.read({
+					type: OmDataType.FloatArray,
+					ranges: [...ranges.slice(0, -1), piece],
+					signal
+				})) as Float32Array;
+				values.set(part, piece.start - last.start);
+			})
+		);
+		const failed = reads.find((read) => read.status === 'rejected');
+		if (failed) throw failed.reason;
+		return values;
+	}
+
+	/**
 	 * The first rule claiming `variable` for this file, or undefined when the
 	 * variable is read as stored. Only rules whose pattern matches the name are
 	 * asked, so a file is not listed for names no rule is interested in.
@@ -175,7 +235,8 @@ export class WeatherMapLayerFileReader {
 		reader: OmFileReader,
 		derivation: ResolvedDerivation,
 		ranges: DimensionRange[] | null,
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		runs?: DimensionRange[]
 	): Promise<Data> {
 		const { sourceVars } = derivation;
 		// Get readers for source variables (each can hit the network for its
@@ -203,15 +264,9 @@ export class WeatherMapLayerFileReader {
 			// variables of one file, which share their dimensions.
 			const dimensions = sourceReaders[0]!.getDimensions();
 			const readRanges = this.getRanges(ranges, dimensions);
-			const readOptions: OmFileReadOptions<OmDataType.FloatArray> = {
-				type: OmDataType.FloatArray,
-				ranges: readRanges,
-				intoSAB: this.config.useSAB,
-				signal
-			};
 
 			const sourceData = await Promise.all(
-				sourceReaders.map((sourceReader) => sourceReader!.read(readOptions))
+				sourceReaders.map((sourceReader) => this.readArray(sourceReader!, readRanges, runs, signal))
 			);
 
 			return applyDerivation(
@@ -234,7 +289,8 @@ export class WeatherMapLayerFileReader {
 		reader: OmFileReader,
 		variable: string,
 		ranges: DimensionRange[] | null,
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		runs?: DimensionRange[]
 	): Promise<Data> {
 		const variableReader = await reader.getChildByName(variable);
 		if (!variableReader) {
@@ -245,12 +301,7 @@ export class WeatherMapLayerFileReader {
 			const dimensions = variableReader.getDimensions();
 			const readRanges = this.getRanges(ranges, dimensions);
 
-			const values = (await variableReader.read({
-				type: OmDataType.FloatArray,
-				ranges: readRanges,
-				intoSAB: this.config.useSAB,
-				signal
-			})) as Float32Array;
+			const values = await this.readArray(variableReader, readRanges, runs, signal);
 
 			return { values, directions: undefined, scaleFactor: variableReader.scaleFactor() };
 		} finally {
@@ -294,9 +345,9 @@ export class WeatherMapLayerFileReader {
 			const derivation = await this.resolveFileDerivation(reader, variable, read);
 
 			if (derivation) {
-				return this.readWithDerivationRule(reader, derivation, ranges, signal);
+				return this.readWithDerivationRule(reader, derivation, ranges, signal, read.runs);
 			} else {
-				return this.readSimpleVariable(reader, variable, ranges, signal);
+				return this.readSimpleVariable(reader, variable, ranges, signal, read.runs);
 			}
 		});
 		return accumulated ? perHour(data, read.deltaTimeHours!) : data;
@@ -385,13 +436,40 @@ const listRootVariables = async (reader: OmFileReader): Promise<Set<string>> => 
 
 /**
  * A per-step sum as an hourly rate. In place: every read yields fresh arrays.
- * The quantum shrinks with the division, so the scale factor grows by it.
+ * The quantum is divided with the values. Over a step longer than an hour it
+ * shrinks, and the scale factor grows by it. Over a shorter step it grows, and
+ * the scale factor stays: half the quantum is what the colour thresholds are
+ * offset by, and half of 0.4 mm/h at a 15 minute step would put a dry cell
+ * in the band of 0.2 mm/h. The lowest breakpoints of a scale sit just above
+ * half the stored quantum, so that offset keeps a dry cell below them.
  */
 const perHour = (data: Data, deltaTimeHours: number): Data => {
 	const values = data.values;
 	if (values && deltaTimeHours !== 1) {
 		for (let i = 0; i < values.length; i++) values[i] /= deltaTimeHours;
 	}
-	if (data.scaleFactor !== undefined) data.scaleFactor *= deltaTimeHours;
+	if (data.scaleFactor !== undefined) data.scaleFactor *= Math.max(1, deltaTimeHours);
 	return data;
+};
+
+/**
+ * `runs` within `range`, widened to whole chunks of the last dimension and
+ * joined where they then touch: a chunk is decoded as a whole anyway.
+ */
+const chunkRuns = (
+	runs: DimensionRange[],
+	range: DimensionRange,
+	chunkDimensions: number[]
+): DimensionRange[] => {
+	const chunk = chunkDimensions[chunkDimensions.length - 1] || 1;
+	const pieces: DimensionRange[] = [];
+	for (const run of [...runs].sort((a, b) => a.start - b.start)) {
+		const start = Math.max(range.start, Math.floor(run.start / chunk) * chunk);
+		const end = Math.min(range.end, Math.ceil(run.end / chunk) * chunk);
+		if (end <= start) continue;
+		const previous = pieces[pieces.length - 1];
+		if (previous && start <= previous.end) previous.end = Math.max(previous.end, end);
+		else pieces.push({ start, end });
+	}
+	return pieces;
 };

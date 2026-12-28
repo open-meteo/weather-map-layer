@@ -1,0 +1,61 @@
+name: Bug report
+description: The library draws something wrong, throws an error or does not load its data.
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did you see instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The om:// URL or the domain and variable you load, and the code that sets up the source or layer. A link to a page that shows the problem is even better.
+      render: js
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Library version
+      description: The version of @openmeteo/weather-map-layer, or the commit when you build it from source.
+      placeholder: 0.3.4
+    validations:
+      required: true
+  - type: dropdown
+    id: map-library
+    attributes:
+      label: Map library
+      options:
+        - MapLibre GL JS
+        - Mapbox GL JS
+        - Leaflet
+        - OpenLayers
+        - CesiumJS
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: renderer
+    attributes:
+      label: Renderer
+      description: The GPU layer is experimental. If you can, check whether the tiles show the same problem.
+      options:
+        - Tiles (omProtocol)
+        - GPU layer (WeatherGpuLayer)
+        - Both
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and device
+      placeholder: Firefox 146 on Android, Safari on an iPhone 16, Chrome on Windows 11
+  - type: textarea
+    id: details
+    attributes:
+      label: Screenshots and details
+      description: A screenshot helps a lot. If the browser console shows errors, paste them here.

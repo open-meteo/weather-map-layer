@@ -3,7 +3,7 @@
 	"type": "module",
 	"types": "dist/index.d.ts",
 	"author": "Open-Meteo <info@open-meteo.com>",
-	"version": "0.3.4",
+	"version": "0.4.0",
 	"module": "dist/index.mjs",
 	"exports": {
 		".": {
@@ -50,13 +50,14 @@
 		"lint": "prettier --check . && eslint .",
 		"generate:colorscales": "tsx scripts/generate-colorscales.ts && prettier --write src/utils/color-scales.ts",
 		"generate:footprints": "tsx scripts/generate-domain-footprints.ts && prettier --write src/domain-footprints.ts",
+		"generate:native-grids": "tsx scripts/generate-native-grids.ts",
 		"watch:colorscales": "npm-watch generate:colorscales",
 		"build": "vite build",
 		"prepare": "npm run build",
 		"serve": "concurrently --kill-others \"npm run dev\" \"node scripts/serve-examples.js\""
 	},
 	"devDependencies": {
-		"@trivago/prettier-plugin-sort-imports": "^6.0.0",
+		"@trivago/prettier-plugin-sort-imports": "^7.0.0",
 		"@types/d3-interpolate": "^3.0.4",
 		"@types/geojson": "^7946.0.16",
 		"@types/node": "^26.0.0",
@@ -84,7 +85,8 @@
 	"dependencies": {
 		"@mapbox/tilebelt": "^2.0.3",
 		"@mapbox/vector-tile": "^3.0.0",
-		"@openmeteo/file-reader": "^0.0.21",
+		"@openmeteo/file-reader": "0.1.0-alpha.1",
+		"delaunator": "^5.1.0",
 		"maplibre-gl": "^6.5.0",
 		"pbf": "^5.1.0",
 		"point-in-polygon-hao": "^1.2.4"

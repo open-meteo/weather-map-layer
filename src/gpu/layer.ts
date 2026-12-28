@@ -29,6 +29,7 @@
  */
 import { isSeamlessDomain } from '../domain-helpers';
 import { GridFactory } from '../grids/index';
+import type { LatBandGrid } from '../grids/latband/latband';
 import { defaultOmProtocolSettings } from '../om-protocol';
 import { boundsIncluded } from '../utils/bounds';
 import { createClippingTester, resolveClippingOptions } from '../utils/clipping';
@@ -45,10 +46,14 @@ import type {
 
 import { buildArrowAnchors, buildArrowInstances } from './arrows';
 import type { ArrowAnchors, ArrowSampler, GpuArrowConfig } from './arrows';
+import { CompositeTarget } from './composite-target';
 import { loadOmUrl } from './data';
 import { downsampleRegular, downsampleVectorGrid } from './downsample';
 import { computeGridUniforms } from './grid-uniforms';
 import type { GpuGridUniforms } from './grid-uniforms';
+import { LatBandLattice, latbandLattice, latticeStep } from './latband-lattice';
+import { latbandRanges } from './latband-mesh';
+import type { LatBandMeshDraw } from './latband-mesh';
 import { ParticleSystem, ZOOM_SPEED_FROM } from './particles';
 import type { GpuParticleConfig, ParticleFieldLayer } from './particles';
 import { WeatherGpuRenderer } from './renderer';
@@ -61,6 +66,7 @@ import type {
 } from './renderer';
 import { activeSeamlessLayers, loadSeamlessLayer } from './seamless-data';
 import type { GpuSeamlessLayerData } from './seamless-data';
+import { latbandSmooth } from './shader-source';
 import { SurfaceTarget } from './surface-target';
 import { TerrainElevationBuilder } from './terrain-elevation';
 import type { GpuElevationMap, TerrainSource } from './terrain-elevation';
@@ -77,6 +83,25 @@ import type {
 	SeamlessDomain,
 	SeamlessLayer
 } from '../types';
+
+// The centre spacing in screen pixels from which a native ICON grid's smooth
+// methods draw their cubic patch. Below it the patch is smaller than the
+// pixels that would show it, and linear costs a third of the lookups.
+const MESH_SMOOTH_MIN_CELL_PX = 2;
+
+// A native ICON grid's mesh draws every polygon in view, 18 vertices each
+// pulled from textures: zoomed out to a whole grid that is millions of
+// vertices in every frame, more than a phone can carry. Such a view draws
+// the field from a lattice of the grid instead (latband-lattice.ts), as a
+// regular grid, which costs a few lookups per pixel at any zoom. The lattice
+// gets this many nodes at most: as fine as the cells for the limited-area
+// grids, four fifths as fine for the global one, whose field on it is then
+// as large as its cell array.
+const DRAW_LATTICE_MAX_NODES = 3_000_000;
+// The node spacing in screen pixels up to which the lattice draws. Up to
+// here the two pictures hardly differ, and beyond it a phone's screen holds
+// about half a million vertices of the mesh.
+const DRAW_LATTICE_MAX_STEP_PX = 2.5;
 
 export interface WeatherGpuLayerOptions {
 	id?: string;
@@ -122,6 +147,11 @@ interface PlainFrame extends RenderStyle {
 	/** Wind directions of the data, for the particle pass's u/v derivation. */
 	directions?: Float32Array;
 	gridUniforms: GpuGridUniforms;
+	/**
+	 * A native ICON grid (gridKind 'latband'), drawn as its mesh, or zoomed out
+	 * from its lattice (latbandDrawLattice).
+	 */
+	latband?: LatBandGrid;
 	/** Identity of the grid geometry; temporal blending requires equal signatures. */
 	gridSignature: string;
 	halfQuantum: number;
@@ -147,6 +177,8 @@ interface PlainFrame extends RenderStyle {
 interface SeamlessEntry {
 	status: 'loading' | 'loaded' | 'skipped';
 	data?: GpuSeamlessLayerData;
+	/** First timestep of a held pair, on the grid geometry of `data`. */
+	from?: GpuSeamlessLayerData;
 }
 
 interface SeamlessFrame extends RenderStyle {
@@ -154,8 +186,16 @@ interface SeamlessFrame extends RenderStyle {
 	request: ParsedRequest;
 	/** Per sub-domain load state, keyed by the layer's domainValue. */
 	entries: Map<string, SeamlessEntry>;
+	/**
+	 * First timestep of a pair held by setUrlPair, and the factor it was
+	 * requested at. Every sub-layer then loads both timesteps, also the ones
+	 * a later zoom brings in, and keeps the first on its entry.
+	 */
+	from?: { request: ParsedRequest; factor: number };
 	/** Blended wind sampler over the currently drawn sub-layers. */
 	sampler?: ArrowSampler;
+	/** The same over their first timesteps, for a held pair. */
+	fromSampler?: ArrowSampler;
 	samplerKey?: string;
 	/** Contour levels of the request (a single entry means a step interval). */
 	intervals: number[];
@@ -185,6 +225,17 @@ const isAbortError = (error: unknown): boolean =>
 const throwIfAborted = (signal: AbortSignal | undefined): void => {
 	if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 };
+
+/**
+ * Whether two reads of a composite's sub-layer hold the same data: the same
+ * array, or the same file and variable read again on the same geometry. That
+ * is a native ICON grid after the view moved: its array keeps its length
+ * whatever cells a view reads, so the geometry does not tell the two apart.
+ */
+const sameLayerData = (old: GpuSeamlessLayerData, next: GpuSeamlessLayerData): boolean =>
+	old.values === next.values ||
+	(old.stateKey === next.stateKey &&
+		geometryKey(old.gridUniforms) === geometryKey(next.gridUniforms));
 
 /**
  * The clip box's longitudes as an interval of the unwrapped viewport's
@@ -256,6 +307,12 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private current: PlainFrame | undefined;
 	private previous: Pick<PlainFrame, 'values' | 'gridUniforms'> | undefined;
 	private fadeStart = 0;
+	/**
+	 * Blend factor of a pair held by setUrlPair (0 = first URL, 1 = second).
+	 * While set it replaces the fade timer and `previous` stays loaded;
+	 * undefined = timed blends.
+	 */
+	private heldMix: number | undefined;
 
 	private seamless: SeamlessFrame | undefined;
 	/**
@@ -299,6 +356,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private elevationBuilder: TerrainElevationBuilder | undefined;
 	/** Offscreen target making the draped layer a solid surface (3D terrain). */
 	private surface: SurfaceTarget | undefined;
+	/** Offscreen target of a composite drawn layer by layer (native ICON meshes). */
+	private layerwise: CompositeTarget | undefined;
+	/** Native ICON grids whose particle lattice this layer repaints for once built. */
+	private latticeWaits = new WeakSet<Promise<LatBandLattice>>();
 	/** Last particle-update timestamp; 0 restarts the step clock. */
 	private particleLastTime = 0;
 	/** Resumes the particle animation, which pauses while the page has no focus. */
@@ -420,6 +481,42 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 * for the whole composite.
 	 */
 	async prepareUrl(omUrl: string, signal?: AbortSignal): Promise<(() => void) | null> {
+		return this.prepare(omUrl, signal);
+	}
+
+	/**
+	 * Holds the layer between two timesteps: every pixel shows the data values
+	 * of `fromUrl` and `toUrl` mixed by `factor` (0 = `fromUrl`, 1 = `toUrl`)
+	 * until the next setUrl/setUrlPair. Both URLs must be the same variable on
+	 * the same grid, or on the same seamless composite. Move within the pair
+	 * with `setBlendFactor`, and call this again (same URLs are fine) after
+	 * significant viewport changes, like `setUrl`.
+	 *
+	 * The result is a linear blend of two model timesteps, not a forecast of
+	 * its own: a moving feature fades between its two positions.
+	 */
+	async setUrlPair(
+		fromUrl: string,
+		toUrl: string,
+		factor: number,
+		signal?: AbortSignal
+	): Promise<void> {
+		const commit = await this.prepare(toUrl, signal, { fromUrl, factor });
+		commit?.();
+	}
+
+	/** Moves the pair held by `setUrlPair`: 0 shows its first URL, 1 its second. */
+	setBlendFactor(factor: number): void {
+		if (this.heldMix === undefined) return;
+		this.heldMix = Math.min(1, Math.max(0, factor));
+		this.map?.triggerRepaint();
+	}
+
+	private async prepare(
+		omUrl: string,
+		signal?: AbortSignal,
+		held?: { fromUrl: string; factor: number }
+	): Promise<(() => void) | null> {
 		const sequence = ++this.loadSequence;
 
 		const url = await normalizeUrl(omUrl, this.settings.domainOptions);
@@ -427,10 +524,26 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		if (sequence !== this.loadSequence) return null; // superseded by a newer setUrl
 
 		if (isSeamlessDomain(request.dataOptions.domain)) {
+			let from: SeamlessFrame['from'];
+			if (held) {
+				const fromUrl = await normalizeUrl(held.fromUrl, this.settings.domainOptions);
+				if (sequence !== this.loadSequence) return null;
+				const fromRequest = parseRequest(fromUrl, this.settings);
+				if (
+					fromRequest.dataOptions.domain.value !== request.dataOptions.domain.value ||
+					fromRequest.dataOptions.variable !== request.dataOptions.variable
+				) {
+					throw new Error(
+						'gpu: setUrlPair needs two timesteps of the same variable on the same grid'
+					);
+				}
+				from = { request: fromRequest, factor: Math.min(1, Math.max(0, held.factor)) };
+			}
 			const renderOptions = request.renderOptions;
 			const frame: SeamlessFrame = {
 				domain: request.dataOptions.domain,
 				request,
+				from,
 				entries: new Map(),
 				interpolation: renderOptions.interpolation,
 				colorScale: renderOptions.colorScale,
@@ -472,24 +585,41 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				const old = this.seamless;
 				if (old && this.sameSeamlessData(old, frame)) {
 					// Same data re-committed (e.g. a viewport refresh after moveend):
-					// keep the in-flight blend state instead of snapping the morph.
+					// keep the in-flight blend state instead of snapping the morph. A
+					// held pair still adopts the factor it was requested at.
 					this.seamless = frame;
 					if (this.pendingSeamless === frame) this.pendingSeamless = undefined;
+					this.heldMix = frame.from?.factor;
 					this.map?.triggerRepaint();
 					return;
 				}
-				// A commit landing mid-blend continues from the values on screen.
-				const snapshot = this.seamlessBlendSnapshot(old);
-				this.seamlessPrev = this.seamlessPrevOf(old, frame, snapshot, recroppedPrev);
+				if (frame.from) {
+					// Held pair: every sub-layer carries its own first timestep and the
+					// factor replaces the fade timer. The neighbouring pair or a re-crop
+					// swaps in place; another variable or domain dissolves.
+					if (
+						old?.domain.value !== frame.domain.value ||
+						old.request.dataOptions.variable !== frame.request.dataOptions.variable
+					) {
+						this.beginCrossfade();
+					}
+					this.seamlessPrev = undefined;
+				} else {
+					// A commit landing mid-blend continues from the values on screen.
+					const snapshot = this.seamlessBlendSnapshot(old);
+					this.seamlessPrev = this.seamlessPrevOf(old, frame, snapshot, recroppedPrev);
+					if (this.seamlessPrev) {
+						this.fadeStart = performance.now();
+					} else {
+						this.beginCrossfade();
+					}
+				}
+				// A held pair gets its own from the first timesteps while drawing.
 				this.arrowPrevSampler = this.seamlessPrev ? old?.sampler : undefined;
 				this.particlePrev = undefined; // seamless particles sample the target field
-				if (this.seamlessPrev) {
-					this.fadeStart = performance.now();
-				} else {
-					this.beginCrossfade();
-				}
 				this.current = undefined;
 				this.previous = undefined;
+				this.heldMix = frame.from?.factor;
 				this.seamless = frame;
 				if (this.pendingSeamless === frame) this.pendingSeamless = undefined;
 				this.arrowGeneration++;
@@ -497,7 +627,13 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			};
 		}
 
-		const loaded = await loadOmUrl(omUrl, this.settings, signal);
+		// A held pair loads both timesteps on the exact current crop: a larger
+		// cached crop reused for one of them would break the geometry equality
+		// the value blend needs.
+		const [loaded, fromLoaded] = await Promise.all([
+			loadOmUrl(omUrl, this.settings, signal, held !== undefined),
+			held ? loadOmUrl(held.fromUrl, this.settings, signal, true) : undefined
+		]);
 		if (sequence !== this.loadSequence) return null;
 
 		const values = loaded.data.values;
@@ -506,6 +642,12 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		}
 
 		const gridUniforms = computeGridUniforms(loaded.domain.grid, loaded.ranges);
+		// A native ICON grid draws its mesh (latband-mesh.ts).
+		const loadedGrid = loaded.domain.grid;
+		const latband =
+			loadedGrid.type === 'latband'
+				? (GridFactory.create(loadedGrid, null) as LatBandGrid)
+				: undefined;
 		// Temporal blending mixes raw data values, so it is only meaningful across
 		// timesteps of the *same* variable on the same grid — a variable or domain
 		// switch must swap instantly, not morph temperatures into cloud cover.
@@ -516,6 +658,22 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		);
 		const renderOptions = loaded.request.renderOptions;
 
+		// First timestep of a held pair: the blend origin until the next commit.
+		let from: Pick<PlainFrame, 'values' | 'directions' | 'sampler'> | undefined;
+		if (fromLoaded) {
+			const fromSignature = WeatherGpuLayer.frameSignature(
+				computeGridUniforms(fromLoaded.domain.grid, fromLoaded.ranges),
+				fromLoaded.request.dataOptions.variable,
+				fromLoaded.domain.value
+			);
+			if (!fromLoaded.data.values || fromSignature !== gridSignature) {
+				throw new Error(
+					'gpu: setUrlPair needs two timesteps of the same variable on the same grid'
+				);
+			}
+			from = { values: fromLoaded.data.values, directions: fromLoaded.data.directions };
+		}
+
 		// The same per-point sampling the tile worker uses: magnitude with the
 		// selected method, direction blended circularly.
 		const directions = loaded.data.directions;
@@ -523,16 +681,21 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		if (directions) {
 			const grid = GridFactory.create(loaded.domain.grid, loaded.ranges);
 			const interpolation = renderOptions.interpolation;
-			sampler = (lat, lon) => ({
-				value: grid.getInterpolatedValue(values, lat, lon, interpolation),
-				direction: grid.getLinearInterpolatedDirection(directions, lat, lon)
-			});
+			const samplerOf =
+				(v: Float32Array, d: Float32Array): ArrowSampler =>
+				(lat, lon) => ({
+					value: grid.getInterpolatedValue(v, lat, lon, interpolation),
+					direction: grid.getLinearInterpolatedDirection(d, lat, lon)
+				});
+			sampler = samplerOf(values, directions);
+			if (from?.directions) from.sampler = samplerOf(from.values, from.directions);
 		}
 
 		const frame: PlainFrame = {
 			values,
 			directions,
 			gridUniforms,
+			latband,
 			gridSignature,
 			interpolation: renderOptions.interpolation,
 			colorScale: renderOptions.colorScale,
@@ -555,10 +718,18 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		// mobile main thread with one multi-MB texImage2D.
 		if (this.renderer) {
 			const g = gridUniforms;
-			await this.renderer.warmValueTexture(values, g.nx, g.ny, frame.stateKey);
+			await this.warmRasterTexture(latband, values, g, frame.stateKey);
 			if (sequence !== this.loadSequence) return null;
 			if (directions && this.particlesReadDirections(g)) {
 				await this.renderer.warmValueTexture(directions, g.nx, g.ny);
+				if (sequence !== this.loadSequence) return null;
+			}
+			if (latband) {
+				await this.warmLatbandParticleField(latband, values, directions);
+				if (sequence !== this.loadSequence) return null;
+			}
+			if (from) {
+				await this.warmRasterTexture(latband, from.values, g);
 				if (sequence !== this.loadSequence) return null;
 			}
 		}
@@ -569,7 +740,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		// the commit can morph values on the new geometry instead of dissolving.
 		let recropped: Float32Array | undefined;
 		const shown = this.current;
-		if (shown && this.fadeMs > 0 && shown.gridSignature !== frame.gridSignature) {
+		if (!from && shown && this.fadeMs > 0 && shown.gridSignature !== frame.gridSignature) {
 			try {
 				// exactCrop: on zoom-in the shown URL's state still holds its old,
 				// larger crop and included-bounds reuse would hand that back — the
@@ -599,11 +770,34 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (sequence !== this.loadSequence) return;
 			// Same variable + grid geometry -> blend the data values of old and new
 			// frame in the shader. Anything else swaps instantly.
-			if (this.current && this.fadeMs > 0 && this.current.gridSignature === frame.gridSignature) {
-				if (frame.values === this.current.values) {
+			if (from) {
+				// Held pair: its first timestep is the blend origin and the factor
+				// replaces the fade timer. The neighbouring pair or a re-crop swaps
+				// in place; another variable or domain dissolves.
+				if (this.current?.dataKey !== frame.dataKey) this.beginCrossfade();
+				this.previous = { values: from.values, gridUniforms: frame.gridUniforms };
+				this.arrowPrevSampler = from.sampler;
+				this.particlePrev = from.directions
+					? { values: from.values, directions: from.directions }
+					: undefined;
+			} else if (
+				this.current &&
+				this.fadeMs > 0 &&
+				this.current.gridSignature === frame.gridSignature
+			) {
+				// A held pair always morphs on to the committed frame, from its
+				// blend on screen, even when that frame is its second timestep.
+				if (
+					(frame.values === this.current.values || frame.stateKey === this.current.stateKey) &&
+					this.heldMix === undefined
+				) {
 					// Same data re-committed (e.g. a viewport refresh after moveend):
 					// keep the in-flight blend state instead of snapping the morph,
-					// and still adopt the frame's fresh render options.
+					// and still adopt the frame's fresh render options. A native ICON
+					// grid reads other cells of the same file for another view into
+					// an array of the same shape, which is the same data too: morphing
+					// to it would only cost a blend that shows nothing.
+					if (frame.values !== this.current.values) this.arrowGeneration++;
 					this.seamless = undefined;
 					this.pendingSeamless = undefined;
 					this.current = frame;
@@ -643,6 +837,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				this.beginCrossfade();
 			}
 
+			this.heldMix = held ? Math.min(1, Math.max(0, held.factor)) : undefined;
 			this.seamless = undefined;
 			this.pendingSeamless = undefined;
 			this.current = frame;
@@ -656,7 +851,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		grid: GridData,
 		gridUniforms: GpuGridUniforms
 	): [number, number] | undefined {
-		if (gridUniforms.gridKind === 'gaussian') return undefined;
+		if (gridUniforms.gridKind === 'gaussian' || gridUniforms.gridKind === 'latband')
+			return undefined;
 		const full = computeGridUniforms(grid, null);
 		return [full.originX, full.originY];
 	}
@@ -670,6 +866,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		return `${geometryKey(gridUniforms)}|${JSON.stringify(variable)}|${domainValue}`;
 	}
 
+	/** Progress 0..1 of the temporal blend: a held pair's factor, else the fade timer. */
+	private blendMix(): number {
+		return this.heldMix ?? Math.min(1, (performance.now() - this.fadeStart) / this.fadeMs);
+	}
+
 	/**
 	 * The field currently on screen mid-blend (CPU lerp of previous into
 	 * current), or undefined when no blend is in flight. A commit landing
@@ -677,8 +878,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 */
 	private blendSnapshot(): Float32Array | undefined {
 		if (!this.previous || !this.current || this.fadeMs <= 0) return undefined;
-		const mix = (performance.now() - this.fadeStart) / this.fadeMs;
-		if (mix <= 0 || mix >= 1) return undefined;
+		const mix = this.blendMix();
+		// A held pair can rest at 0, where the screen shows its first timestep.
+		if (mix >= 1 || (mix <= 0 && this.heldMix === undefined)) return undefined;
 		const from = this.previous.values;
 		const to = this.current.values;
 		if (from.length !== to.length) return undefined;
@@ -700,7 +902,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		return out;
 	}
 
-	/** True when every loaded sub-layer of `next` carries the same value arrays as `old`. */
+	/**
+	 * True when every loaded sub-layer of `next` carries the same value arrays
+	 * as `old`, for both timesteps when either is a held pair.
+	 */
 	private sameSeamlessData(old: SeamlessFrame, next: SeamlessFrame): boolean {
 		if (old.domain.value !== next.domain.value) return false;
 		if (old.request.dataOptions.variable !== next.request.dataOptions.variable) return false;
@@ -709,8 +914,12 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (entry.status !== 'loaded' || !entry.data) continue;
 			loaded++;
 			const oldEntry = old.entries.get(domainValue);
-			if (oldEntry?.status !== 'loaded' || oldEntry.data?.values !== entry.data.values) {
-				return false;
+			if (oldEntry?.status !== 'loaded' || !oldEntry.data) return false;
+			if (!sameLayerData(oldEntry.data, entry.data)) return false;
+			if (oldEntry.from?.values !== entry.from?.values) {
+				if (!oldEntry.from || !entry.from || !sameLayerData(oldEntry.from, entry.from)) {
+					return false;
+				}
 			}
 		}
 		return loaded > 0;
@@ -720,17 +929,39 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private seamlessBlendSnapshot(
 		old: SeamlessFrame | undefined
 	): Map<string, Float32Array> | undefined {
-		if (!old || !this.seamlessPrev || this.fadeMs <= 0) return undefined;
-		const mix = (performance.now() - this.fadeStart) / this.fadeMs;
-		if (mix <= 0 || mix >= 1) return undefined;
+		if (!old || this.fadeMs <= 0) return undefined;
+		if (!old.from && !this.seamlessPrev) return undefined;
+		const mix = this.seamlessMix(old);
+		// A held pair can rest at 0, where the screen shows its first timestep.
+		if (mix >= 1 || (mix <= 0 && !old.from)) return undefined;
 		const out = new Map<string, Float32Array>();
-		for (const [domainValue, prev] of this.seamlessPrev) {
-			const entry = old.entries.get(domainValue);
-			const to = entry?.status === 'loaded' ? entry.data?.values : undefined;
-			if (!to || to.length !== prev.values.length) continue;
+		for (const [domainValue, entry] of old.entries) {
+			const prev = this.seamlessPrevValues(old, domainValue);
+			const to = entry.status === 'loaded' ? entry.data?.values : undefined;
+			if (!prev || !to || to.length !== prev.values.length) continue;
 			out.set(domainValue, WeatherGpuLayer.lerpValues(prev.values, to, mix));
 		}
 		return out.size > 0 ? out : undefined;
+	}
+
+	/** Progress 0..1 of a composite's temporal blend, the counterpart of blendMix. */
+	private seamlessMix(frame: SeamlessFrame): number {
+		// A first load draws before its commit sets the factor.
+		if (frame.from) return this.heldMix ?? frame.from.factor;
+		return Math.min(1, (performance.now() - this.fadeStart) / this.fadeMs);
+	}
+
+	/**
+	 * The values a sub-layer blends from: the first timestep of a held pair,
+	 * else what the timed morph replaced.
+	 */
+	private seamlessPrevValues(
+		frame: SeamlessFrame,
+		domainValue: string
+	): { values: Float32Array; nx: number; ny: number } | undefined {
+		if (!frame.from) return this.seamlessPrev?.get(domainValue);
+		const from = frame.entries.get(domainValue)?.from;
+		return from && { values: from.values, nx: from.gridUniforms.nx, ny: from.gridUniforms.ny };
 	}
 
 	/** Keep the visual being replaced for a dissolve (variable/domain switch). */
@@ -870,8 +1101,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		const g = frame.gridUniforms;
 		// Regular and projected grids are both rectangular lattices over their
 		// own axes, so one box downsample covers them; gaussian rows differ in
-		// length and keep the resolution-faded full-res pass instead.
-		if (g.gridKind === 'gaussian') return undefined;
+		// length and keep the resolution-faded full-res pass instead, like the
+		// native ICON cells (a mesh, no lattice).
+		if (g.gridKind === 'gaussian' || g.gridKind === 'latband') return undefined;
 		const cellPx = this.cellPxOf(g);
 		if (cellPx >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX) return undefined;
 
@@ -995,7 +1227,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			};
 			// Morph the coarse isolines with the temporal blend, like the raster.
 			let prevTexture: WebGLTexture | undefined;
-			const prev = mix < 1 ? this.seamlessPrev?.get(data.domain.value) : undefined;
+			const prev = mix < 1 ? this.seamlessPrevValues(frame, data.domain.value) : undefined;
 			if (prev && prev.nx === g.nx && prev.ny === g.ny) {
 				const prevDs = downsampleRegular(prev.values, g.nx, g.ny, factor, skipX, skipY);
 				if (prevDs) prevTexture = renderer.getValueTexture(prevDs.values, prevDs.nx, prevDs.ny);
@@ -1038,6 +1270,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		this.elevationBuilder = undefined;
 		this.surface?.dispose();
 		this.surface = undefined;
+		this.layerwise?.dispose();
+		this.layerwise = undefined;
 		if (this.renderer && this.arrowInstances) {
 			this.renderer.deleteArrowInstances(this.arrowInstances);
 			this.arrowInstances = undefined;
@@ -1146,16 +1380,17 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		still: boolean
 	): void {
 		const renderer = this.renderer!;
+		const lattice = frame.latband && this.latbandDrawLattice(frame.latband);
 
 		let mix = 1;
 		let prevTexture: WebGLTexture | undefined;
 		if (!still && this.previous) {
-			mix = Math.min(1, (performance.now() - this.fadeStart) / this.fadeMs);
+			mix = this.blendMix();
+			const held = this.heldMix !== undefined;
 			if (mix < 1) {
-				const prev = this.previous.gridUniforms;
-				prevTexture = renderer.getValueTexture(this.previous.values, prev.nx, prev.ny);
-				this.map!.triggerRepaint(); // keep animating the blend
-			} else {
+				prevTexture = this.rasterTexture(lattice, this.previous.values, this.previous.gridUniforms);
+				if (!held) this.map!.triggerRepaint(); // keep animating the blend
+			} else if (!held) {
 				this.previous = undefined;
 				this.arrowPrevSampler = undefined;
 				this.particlePrev = undefined;
@@ -1179,12 +1414,14 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 
 		if (this.drawRaster || contours) {
 			const g = frame.gridUniforms;
+			const mesh = lattice ? undefined : frame.latband;
 			renderer.draw({
 				projection,
 				layers: [
 					{
-						gridUniforms: g,
-						valuesTexture: renderer.getValueTexture(frame.values, g.nx, g.ny, frame.stateKey)
+						gridUniforms: lattice?.gridUniforms ?? g,
+						valuesTexture: this.rasterTexture(lattice, frame.values, g, frame.stateKey),
+						mesh: mesh && this.latbandMeshDraw(mesh, frame.interpolation)
 					}
 				],
 				interpolation: frame.interpolation,
@@ -1195,7 +1432,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				opacity: this.drawRaster ? opacity : 0,
 				clipBounds: frame.clipBounds,
 				clipMask,
-				worldOffsets: this.worldOffsets(projection),
+				worldOffsets: mesh ? this.meshWorldOffsets(projection) : this.worldOffsets(projection),
 				contours
 			});
 		}
@@ -1331,25 +1568,28 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 * field (fieldDownsample) builds its own small copy instead.
 	 */
 	private particlesReadDirections(g: GpuGridUniforms): boolean {
-		if (!this.particles || this.particles.mode === 'rain') return false;
+		if (!this.particles) return false;
+		// A native ICON grid's particles read its lattice copy (latbandParticleField)
+		if (g.gridKind === 'latband') return false;
 		const factor = Math.round(this.particles.fieldDownsample ?? 1);
 		return factor <= 1 || g.gridKind === 'gaussian';
 	}
 
 	/** The particle pass's field layer for a plain frame. */
 	private plainParticleLayers(frame: PlainFrame): ParticleFieldLayer[] {
-		if (!this.particles) return [];
-		const g = frame.gridUniforms;
-		const renderer = this.renderer!;
-		if (this.particles.mode === 'rain') {
-			// Rain streaks sample the scalar field itself (e.g. precipitation);
-			// the v slot is unused by the rain update shader.
-			const values = renderer.getValueTexture(frame.values, g.nx, g.ny, frame.stateKey);
-			return [{ gridUniforms: g, valuesTexture: values }];
+		if (!this.particles || !frame.directions) return [];
+		if (frame.latband) {
+			const field = this.latbandParticleField(frame.latband, frame.values, frame.directions);
+			return field ? [field] : [];
 		}
-		if (!frame.directions) return [];
 		return [
-			this.particleFieldOf(frame.values, frame.directions, g, frame.fullOrigin, frame.stateKey)
+			this.particleFieldOf(
+				frame.values,
+				frame.directions,
+				frame.gridUniforms,
+				frame.fullOrigin,
+				frame.stateKey
+			)
 		];
 	}
 
@@ -1359,7 +1599,19 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		mix: number
 	): { valuesTexture: WebGLTexture; directionsTexture: WebGLTexture } | undefined {
 		if (mix >= 1 || !this.particlePrev || !this.particles) return undefined;
-		if (this.particles.mode === 'rain') return undefined;
+		if (frame.latband) {
+			const field = this.latbandParticleField(
+				frame.latband,
+				this.particlePrev.values,
+				this.particlePrev.directions
+			);
+			return (
+				field && {
+					valuesTexture: field.valuesTexture,
+					directionsTexture: field.directionsTexture
+				}
+			);
+		}
 		// particlePrev is only set for same-geometry commits, so the previous
 		// arrays share the current frame's texture dimensions (and downsample
 		// onto the same coarse lattice).
@@ -1385,7 +1637,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		g: GpuGridUniforms,
 		fullOrigin: [number, number] | undefined,
 		stateKey?: string
-	): ParticleFieldLayer & { directionsTexture: WebGLTexture } {
+	): ParticleFieldLayer {
 		const renderer = this.renderer!;
 		const factor = Math.round(this.particles?.fieldDownsample ?? 1);
 		if (factor > 1 && (g.gridKind === 'regular' || g.gridKind === 'projected')) {
@@ -1406,6 +1658,49 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		};
 	}
 
+	/**
+	 * The particle field of a native ICON grid: its arrays on the grid's
+	 * lattice (see LatBandLattice), since the update pass samples the field at
+	 * the particles and the grid itself only draws as a mesh. Undefined while
+	 * the lattice is being built; the layer repaints once it is there.
+	 */
+	private latbandParticleField(
+		grid: LatBandGrid,
+		values: Float32Array,
+		directions: Float32Array
+	): ParticleFieldLayer | undefined {
+		const lattice = latbandLattice(grid);
+		if (!(lattice instanceof LatBandLattice)) {
+			this.repaintOnceBuilt(lattice);
+			return undefined;
+		}
+		const g = lattice.gridUniforms;
+		const renderer = this.renderer!;
+		return {
+			gridUniforms: g,
+			valuesTexture: renderer.getValueTexture(lattice.field(values), g.nx, g.ny),
+			directionsTexture: renderer.getValueTexture(lattice.field(directions), g.nx, g.ny)
+		};
+	}
+
+	/**
+	 * Builds what the flow particles read of a native ICON grid's arrays (see
+	 * latbandParticleField) ahead of the commit, like the value textures are
+	 * warmed: the first frame of a timestep then finds lattice, fields and
+	 * textures, where it would have to make them all within the frame.
+	 */
+	private async warmLatbandParticleField(
+		grid: LatBandGrid,
+		values: Float32Array,
+		directions: Float32Array | undefined
+	): Promise<void> {
+		if (!this.particles || !directions || !this.renderer) return;
+		const lattice = await latbandLattice(grid);
+		const g = lattice.gridUniforms;
+		await this.renderer?.warmValueTexture(lattice.field(values), g.nx, g.ny);
+		await this.renderer?.warmValueTexture(lattice.field(directions), g.nx, g.ny);
+	}
+
 	private renderSeamless(
 		gl: WebGL2RenderingContext,
 		projection: GpuDrawOptions['projection'],
@@ -1422,8 +1717,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		if (!still) void this.ensureSeamlessLoads(frame, zoom);
 
 		let mix = 1;
-		if (!still && this.seamlessPrev) {
-			mix = Math.min(1, (performance.now() - this.fadeStart) / this.fadeMs);
+		if (!still && frame.from) {
+			// A held pair rests at its factor: nothing animates, nothing expires.
+			mix = this.seamlessMix(frame);
+		} else if (!still && this.seamlessPrev) {
+			mix = this.seamlessMix(frame);
 			if (mix < 1) {
 				this.map!.triggerRepaint(); // keep animating the blend
 			} else {
@@ -1467,6 +1765,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 
 		const drawLayers: GpuLayerDraw[] = [];
 		const drawnData: GpuSeamlessLayerData[] = [];
+		const drawnFrom: GpuSeamlessLayerData[] = [];
 		let finestScaleFactor: number | undefined;
 		for (const layerDef of frame.domain.layers) {
 			const entry = frame.entries.get(layerDef.domainValue);
@@ -1481,14 +1780,16 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (reveal <= 0.001) continue;
 			const data = entry.data;
 			const g = data.gridUniforms;
-			const prev = mix < 1 ? this.seamlessPrev?.get(layerDef.domainValue) : undefined;
+			const lattice = data.latband && this.latbandDrawLattice(data.latband);
+			const prev = mix < 1 ? this.seamlessPrevValues(frame, layerDef.domainValue) : undefined;
 			drawLayers.push({
-				gridUniforms: g,
-				valuesTexture: renderer.getValueTexture(data.values, g.nx, g.ny, data.stateKey),
-				prevTexture: prev ? renderer.getValueTexture(prev.values, prev.nx, prev.ny) : undefined,
+				gridUniforms: lattice?.gridUniforms ?? g,
+				valuesTexture: this.rasterTexture(lattice, data.values, g, data.stateKey),
+				prevTexture: prev ? this.rasterTexture(lattice, prev.values, prev) : undefined,
 				reveal: isBase ? undefined : reveal
 			});
 			drawnData.push(data);
+			if (entry.from) drawnFrom.push(entry.from);
 			finestScaleFactor ??= data.scaleFactor;
 		}
 		if (drawLayers.length === 0) return;
@@ -1509,7 +1810,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		// contourDownsampledDraw.
 		let contours: GpuContourDraw | undefined;
 		let extraContours: { layers: GpuLayerDraw[]; draw: GpuContourDraw } | undefined;
-		if (
+		const layerwise = drawnData.some((data) => data.latband);
+		if (layerwise) {
+			this.drawSeamlessLayerwise(gl, projection, frame, drawLayers, drawnData, opacity, mix);
+		} else if (
 			drawnData.every(
 				(data) => this.cellPxOf(data.gridUniforms) >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX
 			)
@@ -1518,7 +1822,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		} else {
 			extraContours = this.seamlessContourLayers(frame, drawLayers, drawnData, opacity, mix);
 		}
-		if (this.drawRaster || contours) {
+		if (!layerwise && (this.drawRaster || contours)) {
 			renderer.draw({
 				projection,
 				layers: drawLayers,
@@ -1555,7 +1859,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		}
 
 		if (!still && this.arrows) {
-			this.updateSeamlessSampler(frame, drawnData);
+			this.updateSeamlessSampler(frame, drawnData, drawnFrom);
+			if (frame.from) this.arrowPrevSampler = frame.fromSampler;
 			this.drawArrowPass(gl, projection, frame.sampler, mix, opacity, frame);
 		}
 		if (!still) {
@@ -1583,6 +1888,73 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	}
 
 	/**
+	 * A composite with native ICON meshes among its layers, drawn layer by
+	 * layer: a mesh only draws alone, so the layers cannot meet in one shader
+	 * pass like lattice grids. They draw coarsest first into an offscreen
+	 * target, where every finer layer takes over the pixels it has data for
+	 * (see CompositeTarget). Each one keeps its own temporal blend, contours
+	 * and quantisation step, and a layer joining or leaving fades by its reveal
+	 * factor, in colours where the single pass morphs values.
+	 */
+	private drawSeamlessLayerwise(
+		gl: WebGL2RenderingContext,
+		projection: GpuDrawOptions['projection'],
+		frame: SeamlessFrame,
+		drawLayers: GpuLayerDraw[],
+		drawnData: GpuSeamlessLayerData[],
+		opacity: number,
+		mix: number
+	): void {
+		const renderer = this.renderer!;
+		const clipMask = frame.clipping?.polygons ? renderer.getClipMask(frame.clipping) : undefined;
+		const lut = renderer.getLut(frame.colorScale, frame.colorBlend);
+		this.layerwise ??= new CompositeTarget(gl);
+		this.layerwise.begin(projection.elevation ? this.surface?.depthTexture : undefined);
+		// The map's framebuffer and blend state come back whatever a draw throws
+		try {
+			for (let i = drawLayers.length - 1; i >= 0; i--) {
+				const layer = drawLayers[i];
+				const data = drawnData[i];
+				const g = data.gridUniforms;
+				const contours =
+					this.cellPxOf(g) >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX
+						? this.contourStyleDraw(frame.intervals, opacity)
+						: this.contourDrawOf(frame.intervals, opacity, g);
+				// Lines only, and none for this layer: the coarsest then draws
+				// nothing, but a finer one still takes its pixels over, empty, or
+				// the lines of the layer below would show within its data.
+				const coarsest = i === drawLayers.length - 1;
+				if (!this.drawRaster && !contours && coarsest) continue;
+				if (!coarsest) this.layerwise.replaceBy(layer.reveal ?? 1);
+				// a native grid zoomed out draws from its lattice (latbandDrawLattice)
+				const mesh = layer.gridUniforms.gridKind === 'latband' ? data.latband : undefined;
+				renderer.draw({
+					projection,
+					layers: [
+						{
+							gridUniforms: layer.gridUniforms,
+							valuesTexture: layer.valuesTexture,
+							mesh: mesh && this.latbandMeshDraw(mesh, frame.interpolation)
+						}
+					],
+					interpolation: frame.interpolation,
+					prevTexture: mix < 1 ? layer.prevTexture : undefined,
+					mix,
+					lut,
+					halfQuantum: computeHalfQuantum(data.scaleFactor),
+					opacity: this.drawRaster ? opacity : 0,
+					clipBounds: frame.clipBounds,
+					clipMask,
+					worldOffsets: mesh ? this.meshWorldOffsets(projection) : this.worldOffsets(projection),
+					contours
+				});
+			}
+		} finally {
+			this.layerwise.end();
+		}
+	}
+
+	/**
 	 * The particle pass's field layers for a seamless composite: the same
 	 * finest-first stack as the raster draw, sampled as vectors.
 	 * All drawn sub-layers must carry directions, or the composite would fall
@@ -1595,16 +1967,22 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	): ParticleFieldLayer[] {
 		if (!this.particles || drawn.length === 0) return [];
 		if (drawn.some((data) => !data.data.directions)) return [];
-		return drawn.map((data, i) => ({
-			...this.particleFieldOf(
-				data.values,
-				data.data.directions!,
-				data.gridUniforms,
-				data.fullOrigin,
-				data.stateKey
-			),
-			reveal: drawLayers[i].reveal
-		}));
+		const layers: ParticleFieldLayer[] = [];
+		for (const [i, data] of drawn.entries()) {
+			const field = data.latband
+				? this.latbandParticleField(data.latband, data.values, data.data.directions!)
+				: this.particleFieldOf(
+						data.values,
+						data.data.directions!,
+						data.gridUniforms,
+						data.fullOrigin,
+						data.stateKey
+					);
+			// Like a layer without directions: no field until every lattice is built
+			if (!field) return [];
+			layers.push({ ...field, reveal: drawLayers[i].reveal });
+		}
+		return layers;
 	}
 
 	/**
@@ -1657,7 +2035,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		signal?: AbortSignal
 	): Promise<Map<string, { values: Float32Array; nx: number; ny: number }> | undefined> {
 		const old = this.seamless;
-		if (!old || old === frame || this.fadeMs <= 0) return undefined;
+		// A held pair brings its own blend origin.
+		if (!old || old === frame || frame.from || this.fadeMs <= 0) return undefined;
 		if (old.domain.value !== frame.domain.value) return undefined;
 		if (old.request.dataOptions.variable !== frame.request.dataOptions.variable) return undefined;
 
@@ -1696,25 +2075,33 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		return recropped.size > 0 ? recropped : undefined;
 	}
 
-	/** Rebuild the composite wind sampler when the drawn sub-layer set changes. */
-	private updateSeamlessSampler(frame: SeamlessFrame, drawn: GpuSeamlessLayerData[]): void {
+	/**
+	 * Rebuild the composite wind sampler when the drawn sub-layer set changes,
+	 * and the one over the first timesteps of a held pair with it.
+	 */
+	private updateSeamlessSampler(
+		frame: SeamlessFrame,
+		drawn: GpuSeamlessLayerData[],
+		drawnFrom: GpuSeamlessLayerData[]
+	): void {
 		const key = drawn.map((data) => data.domain.value).join('|');
 		if (frame.samplerKey === key) return;
 		frame.samplerKey = key;
 		this.arrowGeneration++;
 
-		if (drawn.length === 0 || !drawn.some((data) => data.data.directions)) {
-			frame.sampler = undefined;
-			return;
-		}
-		// The tile worker's own samplers over the same layer structures, so
-		// arrows switch sub-domain exactly where the CPU path does.
-		const renderData: LayerRenderData[] = drawn.map((data) => ({
-			domain: data.domain,
-			data: data.data,
-			ranges: data.ranges
-		}));
-		frame.sampler = createSamplers(renderData, frame.interpolation).sampleVector;
+		const samplerOf = (layers: GpuSeamlessLayerData[]): ArrowSampler | undefined => {
+			if (layers.length === 0 || !layers.some((data) => data.data.directions)) return undefined;
+			// The tile worker's own samplers over the same layer structures, so
+			// arrows switch sub-domain exactly where the CPU path does.
+			const renderData: LayerRenderData[] = layers.map((data) => ({
+				domain: data.domain,
+				data: data.data,
+				ranges: data.ranges
+			}));
+			return createSamplers(renderData, frame.interpolation).sampleVector;
+		};
+		frame.sampler = samplerOf(drawn);
+		frame.fromSampler = samplerOf(drawnFrom);
 	}
 
 	/**
@@ -1926,17 +2313,30 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		activeLayerCount: number,
 		signal?: AbortSignal
 	): Promise<void> {
-		let data: GpuSeamlessLayerData | null;
-		try {
-			data = await loadSeamlessLayer(
-				frame.request,
+		// A held pair loads both timesteps on the exact current crop, like the
+		// single-domain pair.
+		const from = frame.from && {
+			...frame.from.request,
+			dataOptions: {
+				...frame.from.request.dataOptions,
+				bounds: frame.request.dataOptions.bounds
+			}
+		};
+		const load = (request: ParsedRequest): Promise<GpuSeamlessLayerData | null> =>
+			loadSeamlessLayer(
+				request,
 				frame.domain,
 				layerDef,
 				isGlobal,
 				this.settings,
 				activeLayerCount,
-				signal
+				signal,
+				from !== undefined
 			);
+		let data: GpuSeamlessLayerData | null;
+		let fromData: GpuSeamlessLayerData | null = null;
+		try {
+			[data, fromData] = await Promise.all([load(frame.request), from ? load(from) : null]);
 		} catch (error) {
 			// An abort is not a failed layer: the placeholder goes, so a later
 			// ensureSeamlessLoads can load it instead of finding it skipped.
@@ -1947,23 +2347,145 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		}
 		// superseded by a newer setUrl
 		if (this.seamless !== frame && this.pendingSeamless !== frame) return;
+		// A sub-layer with one timestep of a held pair only (past its forecast
+		// horizon, or a failed load) is left out: drawn alone it would show that
+		// timestep whatever the factor.
+		if (
+			from &&
+			(!data || !fromData || geometryKey(fromData.gridUniforms) !== geometryKey(data.gridUniforms))
+		) {
+			data = null;
+		}
 		if (data) {
 			// Stream the texture upload in chunks before the entry becomes drawable.
 			if (this.renderer) {
 				const g = data.gridUniforms;
-				await this.renderer.warmValueTexture(data.values, g.nx, g.ny, data.stateKey);
+				await this.warmRasterTexture(data.latband, data.values, g, data.stateKey);
 				const directions = data.data.directions;
 				if (directions && this.particlesReadDirections(g)) {
 					await this.renderer.warmValueTexture(directions, g.nx, g.ny);
+				}
+				if (data.latband) {
+					await this.warmLatbandParticleField(data.latband, data.values, directions);
+				}
+				if (fromData) {
+					await this.warmRasterTexture(data.latband, fromData.values, g, fromData.stateKey);
 				}
 			}
 			if (this.seamless !== frame && this.pendingSeamless !== frame) return;
 		}
 		frame.entries.set(
 			layerDef.domainValue,
-			data ? { status: 'loaded', data } : { status: 'skipped' }
+			data ? { status: 'loaded', data, from: fromData ?? undefined } : { status: 'skipped' }
 		);
 		this.map?.triggerRepaint();
+	}
+
+	/** Whether a native ICON grid draws from its lattice at the current zoom. */
+	private latticeDraws(grid: LatBandGrid): boolean {
+		const map = this.map;
+		if (!map) return false;
+		// the node spacing in screen pixels, at the middle of the view
+		const worldPx = 512 * 2 ** map.getZoom();
+		const cosLat = Math.cos((map.getCenter().lat * Math.PI) / 180);
+		const stepPx =
+			((latticeStep(grid, DRAW_LATTICE_MAX_NODES) / 360) * worldPx) / Math.max(cosLat, 1e-6);
+		return stepPx <= DRAW_LATTICE_MAX_STEP_PX;
+	}
+
+	/**
+	 * The lattice a native ICON grid draws from, as a regular grid, where the
+	 * view is zoomed out too far for its mesh (DRAW_LATTICE_MAX_STEP_PX).
+	 * Undefined where the mesh draws, which is also while the lattice is being
+	 * built: the layer repaints once it is there.
+	 */
+	private latbandDrawLattice(grid: LatBandGrid): LatBandLattice | undefined {
+		if (!this.latticeDraws(grid)) return undefined;
+		const lattice = latbandLattice(grid, DRAW_LATTICE_MAX_NODES);
+		if (lattice instanceof LatBandLattice) return lattice;
+		this.repaintOnceBuilt(lattice);
+		return undefined;
+	}
+
+	private repaintOnceBuilt(lattice: Promise<LatBandLattice>): void {
+		if (this.latticeWaits.has(lattice)) return;
+		this.latticeWaits.add(lattice);
+		void lattice.then(() => this.map?.triggerRepaint());
+	}
+
+	/**
+	 * The texture a raster draws an array from: of a native ICON grid on
+	 * `lattice` its field there, otherwise the array itself on its grid.
+	 */
+	private rasterTexture(
+		lattice: LatBandLattice | undefined,
+		values: Float32Array,
+		grid: { nx: number; ny: number },
+		label?: string
+	): WebGLTexture {
+		const renderer = this.renderer!;
+		if (!lattice) return renderer.getValueTexture(values, grid.nx, grid.ny, label);
+		const g = lattice.gridUniforms;
+		return renderer.getValueTexture(lattice.field(values), g.nx, g.ny, label);
+	}
+
+	/**
+	 * Uploads the texture a frame's raster will draw from (rasterTexture) ahead
+	 * of its commit. A native ICON grid in a view that draws from its lattice
+	 * waits for the lattice here, so its first frame does not have to draw the
+	 * mesh.
+	 */
+	private async warmRasterTexture(
+		latband: LatBandGrid | undefined,
+		values: Float32Array,
+		grid: { nx: number; ny: number },
+		label?: string
+	): Promise<void> {
+		if (latband && this.latticeDraws(latband)) {
+			const lattice = await latbandLattice(latband, DRAW_LATTICE_MAX_NODES);
+			const g = lattice.gridUniforms;
+			await this.renderer?.warmValueTexture(lattice.field(values), g.nx, g.ny, label);
+			return;
+		}
+		await this.renderer?.warmValueTexture(values, grid.nx, grid.ny, label);
+	}
+
+	/** A native ICON grid's mesh and its polygons around the current view. */
+	private latbandMeshDraw(grid: LatBandGrid, interpolation: InterpolationMethod): LatBandMeshDraw {
+		const map = this.map!;
+		const bounds = map.getBounds();
+		// the mean centre spacing in screen pixels, at the middle of the view
+		const worldPx = 512 * 2 ** map.getZoom();
+		const cosLat = Math.cos((map.getCenter().lat * Math.PI) / 180);
+		const cellPx = (grid.spacing * worldPx) / (2 * Math.PI) / Math.max(cosLat, 1e-6);
+		return {
+			triangulation: grid.triangulation,
+			ranges: latbandRanges(grid, [
+				bounds.getWest(),
+				bounds.getSouth(),
+				bounds.getEast(),
+				bounds.getNorth()
+			]),
+			neighbours:
+				latbandSmooth(interpolation) && cellPx >= MESH_SMOOTH_MIN_CELL_PX
+					? grid.cellNeighbours
+					: undefined
+		};
+	}
+
+	/**
+	 * World copies of a native ICON mesh. Its triangles lie in the base world
+	 * except those across the antimeridian, which reach just past either edge,
+	 * so a copy draws while the view is within a sliver of it.
+	 */
+	private meshWorldOffsets(projection: GpuDrawOptions['projection']): number[] {
+		if (projection.data.projectionTransition > 0) return [0];
+		const { minX, maxX } = this.viewMercatorBounds();
+		const offsets: number[] = [];
+		for (let world = Math.floor(minX - 0.001); world <= Math.floor(maxX + 0.001); world++) {
+			offsets.push(world);
+		}
+		return offsets;
 	}
 
 	/**

@@ -311,7 +311,7 @@ describe('omProtocol', () => {
 		it('returns tilejson with correct tiles URL', async () => {
 			const { omProtocol } = await import('../om-protocol');
 			const params: RequestParameters = {
-				url: 'om://https://data-spatial.open-meteo.com/data_spatial/dwd_icon/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m',
+				url: 'om://https://data-spatial.open-meteo.com/data_spatial/ncep_gfs025/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m',
 				type: 'json'
 			};
 			const result = await omProtocol(params, new AbortController(), defaultOmProtocolSettings);
@@ -328,21 +328,21 @@ describe('omProtocol', () => {
 		it('returns correct bounds for domain grid', async () => {
 			const { omProtocol } = await import('../om-protocol');
 			const params: RequestParameters = {
-				url: 'om://https://data-spatial.open-meteo.com/data_spatial/dwd_icon/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m',
+				url: 'om://https://data-spatial.open-meteo.com/data_spatial/ncep_gfs025/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m',
 				type: 'json'
 			};
 			const result = await omProtocol(params, new AbortController(), defaultOmProtocolSettings);
 			const resultData = result.data as TileJSON;
 
-			// DWD ICON global bounds
-			expect(resultData.bounds).toEqual([-180, -90, 179.875, 90.125]);
+			// GFS 0.25° global bounds
+			expect(resultData.bounds).toEqual([-180, -90, 180, 90.25]);
 		});
 
 		it('clips the bounds to clippingOptions', async () => {
 			const { omProtocol } = await import('../om-protocol');
 			const settings = createTestSettings({ clippingOptions: { bounds: [-5, -5, 5, 5] } });
 			const params: RequestParameters = {
-				url: 'om://https://data-spatial.open-meteo.com/data_spatial/dwd_icon/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m',
+				url: 'om://https://data-spatial.open-meteo.com/data_spatial/ncep_gfs025/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m',
 				type: 'json'
 			};
 			const result = await omProtocol(params, new AbortController(), settings);
@@ -360,7 +360,7 @@ describe('omProtocol', () => {
 			const { omProtocol } = await import('../om-protocol');
 
 			const params: RequestParameters = {
-				url: 'om://https://data-spatial.open-meteo.com/data_spatial/dwd_icon/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0',
+				url: 'om://https://data-spatial.open-meteo.com/data_spatial/ncep_gfs025/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0',
 				type: 'arrayBuffer'
 			};
 			const result = await omProtocol(params, new AbortController(), defaultOmProtocolSettings);
@@ -373,7 +373,7 @@ describe('omProtocol', () => {
 			const { omProtocol } = await import('../om-protocol');
 
 			const params: RequestParameters = {
-				url: 'om://https://data-spatial.open-meteo.com/data_spatial/dwd_icon/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m',
+				url: 'om://https://data-spatial.open-meteo.com/data_spatial/ncep_gfs025/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m',
 				type: 'arrayBuffer'
 			};
 
@@ -386,7 +386,7 @@ describe('omProtocol', () => {
 			const { omProtocol } = await import('../om-protocol');
 
 			const params = {
-				url: 'om://https://data-spatial.open-meteo.com/data_spatial/dwd_icon/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0',
+				url: 'om://https://data-spatial.open-meteo.com/data_spatial/ncep_gfs025/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0',
 				type: 'vector' as RequestParameters['type']
 			};
 
@@ -399,7 +399,7 @@ describe('omProtocol', () => {
 			const { omProtocol } = await import('../om-protocol');
 
 			const params: RequestParameters = {
-				url: 'om://https://data-spatial.open-meteo.com/data_spatial/dwd_icon/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0',
+				url: 'om://https://data-spatial.open-meteo.com/data_spatial/ncep_gfs025/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0',
 				type: 'arrayBuffer'
 			};
 			const abortController = new AbortController();
@@ -428,7 +428,7 @@ describe('omProtocol', () => {
 			const settings = createTestSettings({ postReadCallback });
 
 			const params: RequestParameters = {
-				url: 'om://https://data-spatial.open-meteo.com/data_spatial/dwd_icon/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0',
+				url: 'om://https://data-spatial.open-meteo.com/data_spatial/ncep_gfs025/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0',
 				type: 'arrayBuffer'
 			};
 
@@ -452,7 +452,7 @@ describe('getCellFromLatLong', () => {
 		const { getCellFromLatLong } = await import('../om-protocol-state');
 
 		const url =
-			'om://https://data-spatial.open-meteo.com/data_spatial/dwd_icon/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0';
+			'om://https://data-spatial.open-meteo.com/data_spatial/ncep_gfs025/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0';
 		await omProtocol(
 			{ url, type: 'arrayBuffer' },
 			new AbortController(),
@@ -477,7 +477,7 @@ describe('getValueFromLatLong', () => {
 
 		// First load data via tile request
 		const url =
-			'om://https://data-spatial.open-meteo.com/data_spatial/dwd_icon/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0';
+			'om://https://data-spatial.open-meteo.com/data_spatial/ncep_gfs025/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0';
 		await omProtocol(
 			{ url, type: 'arrayBuffer' },
 			new AbortController(),
@@ -497,7 +497,7 @@ describe('getValueFromLatLong', () => {
 			getValueFromLatLong(
 				0,
 				0,
-				'om://https://example.com/data_spatial/dwd_icon/file.om?variable=temp'
+				'om://https://example.com/data_spatial/ncep_gfs025/file.om?variable=temp'
 			)
 		).rejects.toThrow('OmProtocolInstance is not initialized');
 	});
@@ -509,7 +509,7 @@ describe('getValueFromLatLong', () => {
 		// Initialize protocol with one URL
 		await omProtocol(
 			{
-				url: 'om://https://data-spatial.open-meteo.com/data_spatial/dwd_icon/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0',
+				url: 'om://https://data-spatial.open-meteo.com/data_spatial/ncep_gfs025/2025/10/27/1200Z/2025-10-27T1200.om?variable=temperature_2m/0/0/0',
 				type: 'arrayBuffer'
 			},
 			new AbortController(),
@@ -521,7 +521,7 @@ describe('getValueFromLatLong', () => {
 			getValueFromLatLong(
 				0,
 				0,
-				'om://https://example.com/data_spatial/dwd_icon/other.om?variable=other'
+				'om://https://example.com/data_spatial/ncep_gfs025/other.om?variable=other'
 			)
 		).rejects.toThrow('State not found');
 	});

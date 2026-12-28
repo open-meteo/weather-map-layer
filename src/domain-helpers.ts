@@ -80,7 +80,7 @@ export const selectSeamlessLayers = (
 			continue;
 		}
 		if (layer !== baseLayer && viewportBounds) {
-			const domainBounds = GridFactory.create(domain.grid, null).getBounds() as Bounds;
+			const domainBounds = GridFactory.bounds(domain.grid);
 			if (!boundsIntersect(domainBounds, viewportBounds)) continue;
 		}
 		active.push({ layer, domain });

@@ -9,7 +9,13 @@
 import { ARROW_FRAGMENT_SOURCE, arrowVertexSource } from '../gpu/arrows';
 import { updateFragmentSource } from '../gpu/particles';
 import { FULLSCREEN_VERTEX } from '../gpu/program';
-import { fragmentSource, shaderKey, vertexSource } from '../gpu/shader-source';
+import {
+	fragmentSource,
+	latbandSmooth,
+	latbandVertexSource,
+	shaderKey,
+	vertexSource
+} from '../gpu/shader-source';
 import type { LayerShaderSpec, ProjectionShaderData } from '../gpu/shader-source';
 import { chromium } from 'playwright';
 import { describe, expect, it } from 'vitest';
@@ -72,20 +78,12 @@ const shaderPrograms = (): ShaderProgram[] => {
 	const particleFields = [...LAYERS.map((layer) => [layer]), SEAMLESS];
 	for (const layers of particleFields) {
 		const spec = { layers, interpolation: 'linear' as const, vector: true };
-		// A seamless composite only runs the flow pass, without a temporal blend.
-		const variants: [temporal: boolean, mode: 'flow' | 'rain'][] =
-			layers.length === 1
-				? [
-						[false, 'flow'],
-						[true, 'flow'],
-						[false, 'rain']
-					]
-				: [[false, 'flow']];
-		for (const [temporal, mode] of variants) {
+		// A seamless composite runs without a temporal blend.
+		for (const temporal of layers.length === 1 ? [false, true] : [false]) {
 			programs.push({
-				label: `particles ${mode} ${shaderKey({ ...spec, temporal })}`,
+				label: `particles ${shaderKey({ ...spec, temporal })}`,
 				vertex: FULLSCREEN_VERTEX,
-				fragment: updateFragmentSource(spec, temporal, mode)
+				fragment: updateFragmentSource(spec, temporal)
 			});
 		}
 	}
@@ -96,6 +94,25 @@ const shaderPrograms = (): ShaderProgram[] => {
 			vertex: arrowVertexSource(SHADER_DATA, elevated),
 			fragment: ARROW_FRAGMENT_SOURCE
 		});
+	}
+	// A native ICON grid draws its mesh: its own vertex shader per method
+	// (the smooth ones carry the cubic patch), flat and over terrain.
+	for (const interpolation of INTERPOLATIONS) {
+		for (const elevated of [false, true]) {
+			for (const contours of [false, true]) {
+				const spec = {
+					layers: [{ gridKind: 'latband' as const }],
+					interpolation,
+					contours,
+					clipMask: contours
+				};
+				programs.push({
+					label: `mesh ${shaderKey(spec)}${elevated ? ' on terrain' : ''}`,
+					vertex: latbandVertexSource(SHADER_DATA, elevated, latbandSmooth(interpolation)),
+					fragment: fragmentSource(spec)
+				});
+			}
+		}
 	}
 	programs.push({
 		label: 'raster on terrain',

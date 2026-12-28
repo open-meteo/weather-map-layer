@@ -1,6 +1,10 @@
 import type { ResolvedClippingOptions } from './utils/clipping';
 
+import type { GridGeometry } from './grids/latband/geometry';
+import type { LatBandTriangulation } from './grids/latband/triangulation';
 import { FileReaderConfig, WeatherMapLayerFileReader } from './om-file-reader';
+
+export type { GridGeometry, LatBandTriangulation };
 
 export interface OmProtocolInstance {
 	omFileReader: WeatherMapLayerFileReader;
@@ -104,6 +108,17 @@ export interface OmProtocolSettings {
 	maxStatesWithData?: number;
 
 	/**
+	 * Memory budget in bytes for the data of loaded states. When set, states
+	 * beyond `maxStatesWithData` stay loaded for as long as all data fits, the
+	 * least recently used going first, and none is dropped for being idle. For
+	 * a host that moves through the timesteps of a variable (a time slider over
+	 * the GPU layer), which then keeps as many as the memory allows: the
+	 * layer's `textureCacheMb` is a fitting size, a texture being as large as
+	 * the data it shows. @default undefined (count and idle time only)
+	 */
+	maxStateBytes?: number;
+
+	/**
 	 * Optional custom resolver for URL settings.
 	 * Receives parsed URL components and returns resolved settings.
 	 * Default implementation uses standard query param parsing.
@@ -164,7 +179,39 @@ export interface TileRequest {
 	signal?: AbortSignal;
 }
 
-export type WorkerRequest = TileRequest;
+/**
+ * What every worker needs of a file-backed grid (its cell index and
+ * triangulation), sent once per worker: SharedArrayBuffers are passed by
+ * reference, anything else is cloned.
+ */
+export interface WorkerGeometryRequest {
+	type: 'geometry';
+	key: string;
+	geometry: GridGeometry;
+}
+
+export interface SharedGeometry {
+	key: string;
+	geometry: GridGeometry;
+}
+
+/** Build a grid's geometry from its cell centres file (see WorkerPool.buildGeometry). */
+export interface WorkerTriangulateRequest {
+	type: 'triangulate';
+	key: string;
+	file: ArrayBuffer;
+	/** The grid's mesh file, where it has one. */
+	mesh?: ArrayBuffer;
+}
+
+export interface WorkerTriangulateResponse {
+	type: 'triangulated';
+	key: string;
+	geometry?: GridGeometry;
+	error?: string;
+}
+
+export type WorkerRequest = TileRequest | WorkerGeometryRequest | WorkerTriangulateRequest;
 
 export type TileResponse = ImageBitmap | ArrayBuffer;
 export interface TileResult {
@@ -230,7 +277,28 @@ interface BaseGridData {
 }
 
 // Union type for all grid types
-export type GridData = RegularGridData | AnyProjectionGridData | GaussianGridData;
+export type GridData = RegularGridData | AnyProjectionGridData | GaussianGridData | LatBandGridData;
+
+// A point set located through a cell index built from its cell centres (see
+// grids/latband/centres.ts): the native cells of a global or limited-area ICON
+// mesh. nx is the cell count, ny must be 1.
+export interface LatBandGridData extends BaseGridData {
+	type: 'latband';
+	/** URL of the grid's cell centres file, fetched once by GridFactory.preload */
+	geometry: string;
+	/**
+	 * Extent of a limited-area grid as [west, south, east, north], for what is
+	 * decided before the centres file is loaded: which layers of a composite a
+	 * view needs (see GridFactory.bounds). A grid without it counts as global.
+	 */
+	bounds?: Bounds;
+	/**
+	 * URL of the grid's mesh file (grids/latband/mesh.ts), fetched with the
+	 * centres. Without one the grid is triangulated in the browser, which
+	 * takes several times as long to load.
+	 */
+	mesh?: string;
+}
 
 export interface GaussianGridData extends BaseGridData {
 	type: 'gaussian';

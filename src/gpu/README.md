@@ -42,6 +42,14 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   mixes the _data values_ in-shader (`mix(prev, next, t)`), real temporal
   interpolation rather than an alpha fade of two rendered frames. A variable
   or domain switch dissolves instead (opacity-compensated crossfade).
+- **Holding between two timesteps**: `setUrlPair(fromUrl, toUrl, factor)`
+  loads two timesteps of the same variable and grid and keeps the layer at
+  `mix(from, to, factor)`; `setBlendFactor(factor)` then moves it without
+  loading anything, so a time slider can stop anywhere in between. This is a
+  linear blend of the two fields, not a forecast for that time: a moving
+  shower fades between its two positions instead of travelling.
+  A seamless composite holds the pair per sub-layer; one that has only one of
+  the two timesteps (past its forecast horizon) is left out for that pair.
 - **No stale tiles**: zoom/pan re-evaluates every pixel each frame.
 - **prepareUrl/commit**: the load resolves to a commit callback so a host can
   prepare several layers and commit them in the same frame; `setUrl` is
@@ -52,13 +60,29 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
 - Grids: `regular`, all `projected*` types and the **reduced gaussian** grid
   (the flat value array is packed into a 2D texture; the per-row longitude
   count / index arithmetic of `grids/gaussian.ts` runs in the shader).
+- **Native ICON grids** (`latband`, latband-mesh.ts): no per-pixel lookup
+  exists for the model's cell order, so the grid is drawn as the mesh of its
+  cell centres: the hexagons they form, each a fan of triangles around its
+  centre, which pull their cells' values from the value texture in the vertex
+  stage. Per fragment, 'nearest' takes the closer of the fan triangle's two
+  cells, 'linear' interpolates between them and the centre (the mean of the
+  hexagon), and the smooth methods follow a cubic patch held within the
+  hexagon's values: the rules of the CPU tiles (`LatBandGrid`), on the very
+  same mesh. It is built once, in a worker, and uploaded once; each view draws
+  the polygon ranges around it, at full resolution. Below two pixels per cell
+  the smooth methods draw linear, which looks the same there.
 - **Seamless composite domains** render as one multi-layer pass: per-layer
   sampling functions are generated into a single shader and at every pixel
   the finest sub-domain with data wins (hard winner-takes-all, finest-first,
   like the CPU worker). Sub-layers load lazily per zoom level with the same
   viewport/lead-time gates as the CPU handler; a sub-layer joining or leaving
   the drawn set ramps in with a reveal morph out of (or back into) the
-  coarser field instead of popping.
+  coarser field instead of popping. A composite of native ICON grids
+  (`dwd_icon_seamless`) cannot share one shader pass, since a mesh only draws
+  alone: its layers draw one by one, coarsest first, into an offscreen target
+  (composite-target.ts) where every finer layer takes over the pixels it has
+  data for, and the result is composited onto the map. A layer joining or
+  leaving fades in colours there, where the single pass morphs values.
 - **Wind arrows** (`setArrows`, arrows.ts): a hybrid pass in the same layer.
   The CPU samples speed/direction at a sparse map-fixed lattice with the tile
   worker's samplers (incl. the seamless vector blend), the GPU draws one
@@ -74,14 +98,16 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   with the same generated grid samplers as the raster, so all grid kinds and
   seamless composites work and no component copies are kept. `fieldDownsample`
   advects through a copy averaged by component over blocks of grid cells
-  instead of the native grid (regular and projected grids).
+  instead of the native grid (regular and projected grids). A native ICON
+  grid has no per-point lookup in a shader, so its particles read the field
+  from a regular lattice about as fine as the cells (latband-lattice.ts):
+  every node takes its nearest cell, looked up once per grid.
   Trails accumulate in screen-space RGBA8 buffers; a camera
   move reprojects the history (plane homography on flat mercator, a two-pass
   warp through mercator space on the globe and over terrain), so trails
   survive pan/zoom/rotate/pitch and the globe transition; only a projection
   variant switch clears them. Any variable with a direction pair animates
-  (waves, swell, currents); `shape: 'dash'` draws motion-oriented dashes and
-  `mode: 'rain'` falling streaks whose alpha follows the scalar field.
+  (waves, swell, currents); `shape: 'dash'` draws motion-oriented dashes.
   Requires `EXT_color_buffer_float` (else the pass is a no-op).
 - **Contour isolines** (`setContours`): `fwidth`-antialiased screen-space
   lines over the composite value in the same fragment pass, at every multiple
@@ -110,7 +136,9 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   A texture lives as long as its data array (in the protocol state cache or
   a frame on screen) and is freed once that array is collected, so the cache
   never keeps decoded data in RAM; `hasTextureForUrl` tells a host which
-  timesteps are resident. A grid wider or taller than
+  timesteps are resident. How many stay resident therefore follows the state
+  cache: its count (`maxStatesWithData`), or as many as fit its memory budget
+  when the host sets `maxStateBytes`. A grid wider or taller than
   `MAX_TEXTURE_SIZE` is packed row-major into narrower texture rows at full
   resolution.
 - **Capabilities and failures**: `detectGpuSupport()` probes once whether
@@ -121,6 +149,8 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
 
 ## Known gaps
 
+- Wind particles over a seamless composite do not blend timesteps: in a pair
+  held by `setUrlPair` they follow its second timestep whatever the factor.
 - Banded (non-blend) colour scales sample a 2048-texel LUT with NEAREST, so
   band edges are quantised to `range/2048`; visually identical in practice,
   but an exact in-shader breakpoint search is the precise fix.
@@ -132,3 +162,6 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
 - WebGL context loss: MapLibre drops custom layers (calling `onRemove`, which
   frees the shared renderer); the host re-adds them after
   `webglcontextrestored`.
+- Native ICON grids have no advected blend (it samples the field at
+  arbitrary points, which the mesh draw cannot), and their contours fade out
+  below a few pixels per cell (no downsampled pass, like the gaussian grid).

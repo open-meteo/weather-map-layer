@@ -10,6 +10,7 @@ import { type Samplers, createSamplers } from './utils/samplers';
 
 import { type SeamlessLayerFilter, isSeamlessDomain, selectSeamlessLayers } from './domain-helpers';
 import { GridFactory } from './grids';
+import type { LatBandGrid } from './grids/latband/latband';
 import { WeatherMapLayerFileReader } from './om-file-reader';
 
 import type {
@@ -83,6 +84,16 @@ export const clearBackends = (): void => {
 };
 
 export const getRanges = (gridData: GridData, bounds: Bounds | undefined): DimensionRange[] => {
+	// Native ICON cell orders have no contiguous range for a lat/lon box: the
+	// range is the whole cell array, of which a read with bounds only fetches
+	// the runs they need (see coveringRuns). This synchronous path cannot await
+	// the grid's geometry, so answer here.
+	if (gridData.type === 'latband') {
+		return [
+			{ start: 0, end: gridData.ny },
+			{ start: 0, end: gridData.nx }
+		];
+	}
 	if (bounds) {
 		const gridGetter = GridFactory.create(gridData, null);
 		// Clamp to grid extent so padded snap bounds don't produce out-of-range indices
@@ -99,6 +110,18 @@ export const getRanges = (gridData: GridData, bounds: Bounds | undefined): Dimen
 			{ start: 0, end: gridData.nx }
 		];
 	}
+};
+
+/**
+ * The runs of cells a native ICON grid needs for `bounds`, read instead of
+ * its whole cell array (see `getRanges`). They follow from the grid's cell
+ * centres, which is why they are resolved here, where a read can wait for
+ * that file, and not with the ranges.
+ */
+const coveringRuns = async (gridData: GridData, bounds: Bounds): Promise<DimensionRange[]> => {
+	await GridFactory.preload(gridData);
+	const grid = GridFactory.create(gridData, null) as LatBandGrid;
+	return grid.getCoveringRuns(bounds[1], bounds[0], bounds[3], bounds[2]);
 };
 
 /** One concrete domain a request reads: the file URL it lives at and the state it is cached under. */
@@ -144,7 +167,9 @@ export const getOrCreateState = (
 	 * geometry exactly — a zoomed-in view reusing the old, larger crop there
 	 * fails the geometry check and degrades every morph into a crossfade.
 	 */
-	exactCrop = false
+	exactCrop = false,
+	/** See `OmProtocolSettings.maxStateBytes`. */
+	maxStateBytes?: number
 ): OmUrlState => {
 	const existingState = stateByKey.get(stateKey);
 	if (existingState) {
@@ -178,7 +203,7 @@ export const getOrCreateState = (
 	stateByKey.set(stateKey, state);
 	// Evict after inserting so the cap actually holds `maxStatesWithData`
 	// data-bearing states (the new key itself is never evicted).
-	evictStaleStates(stateByKey, stateKey, maxStatesWithData);
+	evictStaleStates(stateByKey, stateKey, maxStatesWithData, maxStateBytes);
 	return state;
 };
 
@@ -213,12 +238,21 @@ export const ensureData = async (
 				// A rule turning accumulations into rates divides by the file's time
 				// step, which neither the reader nor the protocol can know: the host
 				// sets it on the om URL (`delta_time_hours`) from the run's valid times
+				const { domain, bounds, deltaTimeHours } = state.dataOptions;
+				// Only a native ICON grid waits here (for its cell centres): every
+				// other read starts in the same tick as before
+				const runs =
+					domain.grid.type === 'latband' && bounds
+						? await coveringRuns(domain.grid, bounds)
+						: undefined;
+				// Every subscriber may have left while the grid was loading
+				if (entry.controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
 				const data = await omFileReader.readVariable(
 					state.omFileUrl,
 					state.dataOptions.variable,
 					state.ranges,
 					entry.controller.signal,
-					{ deltaTimeHours: state.dataOptions.deltaTimeHours, domain: state.dataOptions.domain }
+					{ deltaTimeHours, domain, runs }
 				);
 
 				if (postReadCallback) {
@@ -355,6 +389,9 @@ const lookupSamplers = async (
 		return undefined;
 	}
 
+	// A grid whose geometry lives outside the bundle must be fetched before the
+	// samplers can build it synchronously.
+	await Promise.all(layers.map((layer) => GridFactory.preload(layer.domain.grid)));
 	// Sample with the same interpolation the tiles are rendered with (encoded in
 	// the URL) so the popup value matches the pixel under the cursor.
 	const interpolation = resolveInterpolation(params.get('interpolation'));
@@ -433,6 +470,10 @@ const resolveInterpolation = (value: string | null): InterpolationMethod => {
 	return DEFAULT_INTERPOLATION;
 };
 
+/** Bytes of the data a state keeps loaded. */
+const stateBytes = (state: OmUrlState): number =>
+	(state.data?.values?.byteLength ?? 0) + (state.data?.directions?.byteLength ?? 0);
+
 /**
  * Evicts old state entries.
  * Since Map maintains insertion order and we re-insert on access,
@@ -441,8 +482,23 @@ const resolveInterpolation = (value: string | null): InterpolationMethod => {
 const evictStaleStates = (
 	stateByKey: Map<string, OmUrlState>,
 	currentKey: string | undefined,
-	maxStatesWithData: number
+	maxStatesWithData: number,
+	maxStateBytes?: number
 ): void => {
+	// With a memory budget the count is only what always stays: beyond it the
+	// oldest states go while the data does not fit, and idle ones are kept.
+	if (maxStateBytes !== undefined) {
+		let bytes = 0;
+		for (const state of stateByKey.values()) bytes += stateBytes(state);
+		for (const [key, state] of stateByKey) {
+			if (stateByKey.size <= maxStatesWithData || bytes <= maxStateBytes) break;
+			if (key === currentKey) continue;
+			stateByKey.delete(key);
+			bytes -= stateBytes(state);
+		}
+		return;
+	}
+
 	const now = Date.now();
 
 	// Iterate from oldest to newest (Map iteration order)

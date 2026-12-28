@@ -1,6 +1,6 @@
 import type { GridInterface } from '../grids/interface';
 import { type GridPointSource, generateGridPoints } from '../utils/grid-points';
-import { createSamplers } from '../utils/samplers';
+import { createSamplers, renderTileLayers } from '../utils/samplers';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader, PbfWriter } from 'pbf';
 import { describe, expect, it } from 'vitest';
@@ -190,5 +190,88 @@ describe('sampleCell', () => {
 	it('is undefined where no layer has data', () => {
 		const { sampleCell } = createSamplers([fineLayer(fillCentre)], 'nearest');
 		expect(sampleCell(0.2, 4)).toBeUndefined();
+	});
+});
+
+describe('renderTileLayers', () => {
+	// Grids that only rasterise: each returns its raster and counts the call.
+	const rasterGrid = (raster: number[], calls: number[], index: number) =>
+		({
+			renderTile: () => {
+				calls[index]++;
+				return Float32Array.from(raster);
+			}
+		}) as unknown as GridInterface;
+	const sources = (rasters: number[][], calls: number[]): GridPointSource[] =>
+		rasters.map((raster, i) => ({
+			grid: rasterGrid(raster, calls, i),
+			values: new Float32Array(1)
+		}));
+
+	it('fills every pixel from the finest layer with a value there', () => {
+		const calls = [0, 0, 0];
+		const tile = renderTileLayers(
+			sources(
+				[
+					[1, NaN, NaN, NaN],
+					[2, 2, NaN, NaN],
+					[3, 3, 3, NaN]
+				],
+				calls
+			),
+			0,
+			0,
+			0,
+			2,
+			'linear'
+		)!;
+		expect([...tile.values]).toEqual([1, 2, 3, NaN]);
+		expect([...tile.layer!.subarray(0, 3)]).toEqual([0, 1, 2]);
+		expect(calls).toEqual([1, 1, 1]);
+	});
+
+	it('leaves the coarser layers alone once the tile is full', () => {
+		const calls = [0, 0];
+		const tile = renderTileLayers(
+			sources(
+				[
+					[1, 1, 1, 1],
+					[2, 2, 2, 2]
+				],
+				calls
+			),
+			0,
+			0,
+			0,
+			2,
+			'linear'
+		)!;
+		expect([...tile.values]).toEqual([1, 1, 1, 1]);
+		expect(tile.layer).toBeUndefined();
+		expect(tile.only).toBe(0);
+		expect(calls).toEqual([1, 0]);
+	});
+
+	it('skips a layer without values and reports the one that filled the tile', () => {
+		const calls = [0, 0];
+		const layers = sources(
+			[
+				[1, 1, 1, 1],
+				[2, NaN, 2, 2]
+			],
+			calls
+		);
+		layers[0].values = new Float32Array(0);
+		const tile = renderTileLayers(layers, 0, 0, 0, 2, 'linear')!;
+		expect([...tile.values]).toEqual([2, NaN, 2, 2]);
+		expect(tile.only).toBe(1);
+		expect(calls).toEqual([0, 1]);
+	});
+
+	it('is undefined when a layer cannot rasterise', () => {
+		const calls = [0];
+		const layers = sources([[1, 1, 1, 1]], calls);
+		layers.push({ grid: {} as GridInterface, values: new Float32Array(1) });
+		expect(renderTileLayers(layers, 0, 0, 0, 2, 'linear')).toBeUndefined();
 	});
 });

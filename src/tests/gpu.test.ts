@@ -4,7 +4,7 @@ import { downsampleRegular, downsampleVectorGrid } from '../gpu/downsample';
 import { computeGridUniforms } from '../gpu/grid-uniforms';
 import { updateFragmentSource } from '../gpu/particles';
 import { valueTextureLayout } from '../gpu/renderer';
-import { fragmentSource, vertexSource } from '../gpu/shader-source';
+import { fragmentSource, latbandVertexSource, vertexSource } from '../gpu/shader-source';
 import type { FragmentShaderSpec } from '../gpu/shader-source';
 import { getColor } from '../utils/styling';
 import { describe, expect, it } from 'vitest';
@@ -37,6 +37,30 @@ describe('gpu shader source', () => {
 				expect(projected).toContain('void main()');
 				expect(projected).toContain('projForward');
 			}
+		}
+	});
+
+	it('assembles the native ICON mesh shaders', () => {
+		for (const interpolation of INTERPOLATIONS) {
+			const source = fragmentSource({ layers: [{ gridKind: 'latband' }], interpolation });
+			const smooth = interpolation !== 'nearest' && interpolation !== 'linear';
+			expect(source).toContain(
+				smooth ? 'latbandValue(v_fan, v_patchA, v_patchB, v_range)' : 'latbandValue(v_fan)'
+			);
+			expect(source).not.toContain('blendedValue');
+			// Nearest picks a cell, linear interpolates on the fan triangle and the
+			// smooth methods follow the cubic patch, held within the ring's values.
+			expect(source.includes('dot(v_bary, fan)')).toBe(interpolation !== 'nearest');
+			expect(source.includes('clamp(value, range.x, range.y)')).toBe(smooth);
+
+			const vertex = latbandVertexSource(
+				{ variantName: 'mercator', vertexShaderPrelude: '', define: '' },
+				false,
+				smooth
+			);
+			expect(vertex).toContain('gl_VertexID');
+			expect(vertex).toContain('u_meshPolygons');
+			expect(vertex.includes('u_meshNeighbours')).toBe(smooth);
 		}
 	});
 
@@ -156,24 +180,11 @@ describe('gpu wind particles', () => {
 		expect(source).toContain('vec2 gaussSampleLinearVector(');
 	});
 
-	it('assembles the rain-mode update shader (single scalar field)', () => {
-		const source = updateFragmentSource(
-			{ layers: [{ gridKind: 'regular' }], interpolation: 'linear' },
-			false,
-			'rain'
-		);
-		expect(source).toContain('uniform float u_rainRef');
-		expect(source).toContain('blendedValue(lat, lon, u_values0)');
-		expect(source).not.toContain('u_directions0');
-		expect(source).not.toContain('blendedVector');
-	});
-
 	it('declares every sampler once', () => {
-		for (const mode of ['flow', 'rain'] as const) {
+		for (const temporal of [false, true]) {
 			const source = updateFragmentSource(
 				{ layers: [{ gridKind: 'regular' }], interpolation: 'linear' },
-				mode === 'flow',
-				mode
+				temporal
 			);
 			const samplers = source.match(/uniform sampler2D \w+;/g) ?? [];
 			expect(new Set(samplers).size).toBe(samplers.length);

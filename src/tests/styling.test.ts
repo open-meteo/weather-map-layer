@@ -74,10 +74,33 @@ describe('getColor', () => {
 });
 
 describe('getColorScale', () => {
+	test.each([false, true])('runoff uses an hourly depth scale (dark mode: %s)', (darkMode) => {
+		const runoff = getColorScale('runoff', darkMode);
+		expect(runoff.unit).toBe('mm/h');
+		expect(getColor(runoff, 0, false)[3]).toBe(0);
+		expect(getColor(runoff, 0.1, false)[3]).toBeGreaterThan(0);
+		expect(getColor(runoff, 10, false)).not.toEqual(getColor(runoff, 0.1, false));
+	});
+
 	test('visibility resolves to its own metre scale', () => {
 		const scale = getColorScale('visibility', false);
 		expect(scale.unit).toBe('m');
 		expect(scale.type).toBe('breakpoint');
 		if (scale.type === 'breakpoint') expect(scale.breakpoints[0]).toBe(0);
+	});
+
+	test('lifted_index resolves to a dimensionless stability scale', () => {
+		const li = getColorScale('lifted_index', false);
+		expect(li.unit).toBe('');
+		expect(li.type).toBe('breakpoint');
+		expect(getColor(li, 5, false)[3]).toBe(0);
+		expect(getColor(li, 0, false)[3]).toBe(0);
+		expect(getColor(li, -1, false)[3]).toBeCloseTo(0.1, 5);
+		expect(getColor(li, -2, false)[3]).toBeCloseTo(0.2, 5);
+		expect(getColor(li, -4, false)[3]).toBeCloseTo(0.4, 5);
+		expect(getColor(li, -6, false)[3]).toBeCloseTo(0.6, 5);
+		expect(getColor(li, -8, false)[3]).toBeCloseTo(0.92, 5);
+		expect(getColor(li, -10, false)[3]).toBe(1);
+		expect(getColor(li, -8, false)).not.toEqual(getColor(li, -2, false));
 	});
 });

@@ -303,6 +303,24 @@ const colorScaleDefinitions: Record<string, ColorScaleDefinition> = {
 		],
 		opacitySegments: [{ range: [4600, 6000], opacity: [0.7, 0.7], easing: 'linear' }]
 	},
+	// Lifted Index (dimensionless atmospheric stability): negative values mean
+	// instability and thunderstorm potential, ramping from green/yellow near 0
+	// to red/purple below -6. Stable values (>= 0) are fully transparent.
+	lifted_index: {
+		unit: '',
+		breakpoints: [-10, -8, -6, -4, -2, -1, 0],
+		colorSegments: [
+			{ range: [-10, -6], colors: ['#800080', '#ff0000'] },
+			{ range: [-6, -2], colors: ['#ff0000', '#ffa500', '#ffff00'] },
+			{ range: [-2, 4], colors: ['#ffff00', '#008000', '#72e8a5'] }
+		],
+		opacitySegments: [
+			{ range: [-10, -8], opacity: [1, 0.92], easing: 'linear' },
+			{ range: [-8, -6], opacity: [0.92, 0.6], easing: 'linear' },
+			{ range: [-6, -2], opacity: [0.6, 0.2], easing: 'linear' },
+			{ range: [-2, 0], opacity: [0.2, 0], easing: 'linear' }
+		]
+	},
 	// Ocean surface currents: most open-ocean flow sits below 0.3 m/s, the
 	// western boundary currents (Gulf Stream, Kuroshio, Agulhas) reach ~2-2.5.
 	// The wind ramp's colour language, compressed onto that range, with fine
@@ -385,6 +403,22 @@ const colorScaleDefinitions: Record<string, ColorScaleDefinition> = {
 			{ range: [0, 50], opacity: [0, 0.5], easing: 'linear' },
 			{ range: [50, 65], opacity: [0.5, 1], easing: 'linear' },
 			{ range: [65, 100], opacity: [1, 1], easing: 'linear' }
+		]
+	},
+	runoff: {
+		unit: 'mm/h',
+		// Read per hour, like precipitation. Finer bands for smaller amounts:
+		// most land sheds a few hundredths of a millimetre an hour.
+		breakpoints: [0, 0.03, 0.06, 0.15, 0.3, 0.6, 1.2, 2, 3, 5, 8],
+		colorSegments: [
+			{ range: [0, 0.3], colors: ['#c8f0ff', '#51c7eb'] }, // pale cyan to cyan
+			{ range: [0.3, 2], colors: ['#51c7eb', '#3479de'] }, // cyan to blue
+			{ range: [2, 8], colors: ['#3479de', '#5143a8'] } // blue to indigo
+		],
+		opacitySegments: [
+			{ range: [0, 0.03], opacity: [0, 0.45] },
+			{ range: [0.03, 0.6], opacity: [0.45, 0.85] },
+			{ range: [0.6, 8], opacity: [0.85, 1] }
 		]
 	},
 	shortwave: {

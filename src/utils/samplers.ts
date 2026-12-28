@@ -103,3 +103,52 @@ export const createSamplers = (
 
 	return { sampleValue, sampleThresholdValue, sampleVector, sampleCell, gridSources };
 };
+
+export interface TileLayers {
+	/** Raw values per pixel, row-major; NaN where no layer has data. */
+	values: Float32Array;
+	/** The layer each pixel's value came from, when more than one supplied values. */
+	layer?: Uint8Array;
+	/** The layer every value came from, when a single one supplied them. */
+	only: number;
+}
+
+/**
+ * A tile's values from the layers' own rasterisers (GridInterface.renderTile),
+ * merged like the samplers merge points: every pixel takes the finest layer
+ * with a finite value there. Coarser layers are only rendered while pixels
+ * are still open. Undefined when a layer's grid has no rasteriser; the tile is
+ * then sampled per pixel.
+ */
+export const renderTileLayers = (
+	sources: GridPointSource[],
+	x: number,
+	y: number,
+	z: number,
+	tileSize: number,
+	method: InterpolationMethod
+): TileLayers | undefined => {
+	if (!sources.every((source) => source.grid.renderTile)) return undefined;
+	let tile: TileLayers | undefined;
+	let open = 0;
+	for (let l = 0; l < sources.length; l++) {
+		const { grid, values } = sources[l];
+		if (values.length === 0) continue;
+		const raster = grid.renderTile!(values, x, y, z, tileSize, method);
+		if (!tile) {
+			tile = { values: raster, only: l };
+			for (let i = 0; i < raster.length; i++) if (!isFinite(raster[i])) open++;
+		} else {
+			tile.layer ??= new Uint8Array(raster.length).fill(tile.only);
+			for (let i = 0; i < raster.length; i++) {
+				if (!isFinite(tile.values[i]) && isFinite(raster[i])) {
+					tile.values[i] = raster[i];
+					tile.layer[i] = l;
+					open--;
+				}
+			}
+		}
+		if (open === 0) break;
+	}
+	return tile;
+};

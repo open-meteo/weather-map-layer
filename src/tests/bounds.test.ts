@@ -1,4 +1,5 @@
 import {
+	boundsIncluded,
 	boundsIntersect,
 	checkAgainstBounds,
 	constrainBounds,
@@ -384,5 +385,28 @@ describe('constrainBounds', () => {
 			expect(boundsIntersect([170, 0, -170, 10], [-179, 5, -175, 8])).toBe(true); // left segment
 			expect(boundsIntersect([170, 0, -170, 10], [0, 5, 10, 8])).toBe(false); // in the gap
 		});
+	});
+});
+
+describe('boundsIncluded', () => {
+	it('holds a box within another, and not one reaching out of it', () => {
+		expect(boundsIncluded([0, 0, 10, 10], [-5, -5, 15, 15])).toBe(true);
+		expect(boundsIncluded([0, 0, 20, 10], [-5, -5, 15, 15])).toBe(false);
+		expect(boundsIncluded([0, -10, 10, 10], [-5, -5, 15, 15])).toBe(false);
+	});
+
+	it('keeps a box across the antimeridian out of one that does not cross it', () => {
+		// west past east: [170, 180] and [-180, -170]
+		expect(boundsIncluded([170, -10, -170, 10], [-45, -10, 45, 10])).toBe(false);
+		expect(boundsIncluded([170, -10, -170, 10], [160, -10, -160, 10])).toBe(true);
+		expect(boundsIncluded([150, -10, -170, 10], [160, -10, -160, 10])).toBe(false);
+		expect(boundsIncluded([170, -10, -170, 10], [-180, -90, 180, 90])).toBe(true);
+	});
+
+	it('fits a box on one side into either part of one across the antimeridian', () => {
+		expect(boundsIncluded([165, 0, 175, 5], [160, -10, -160, 10])).toBe(true);
+		expect(boundsIncluded([-175, 0, -165, 5], [160, -10, -160, 10])).toBe(true);
+		expect(boundsIncluded([0, 0, 10, 5], [160, -10, -160, 10])).toBe(false);
+		expect(boundsIncluded([150, 0, 175, 5], [160, -10, -160, 10])).toBe(false);
 	});
 });

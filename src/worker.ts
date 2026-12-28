@@ -5,14 +5,41 @@ import { checkAgainstBounds } from './utils/bounds';
 import { clipRasterToPolygons } from './utils/clipping';
 import { generateContours } from './utils/contours';
 import { generateGridPoints } from './utils/grid-points';
-import { tile2lat, tile2lon } from './utils/math';
-import { createSamplers } from './utils/samplers';
+import { halfQuantum, tile2lat, tile2lon } from './utils/math';
+import { createSamplers, renderTileLayers } from './utils/samplers';
 import { makeColorSampler } from './utils/styling';
 import { generateWindBarbs } from './utils/wind-barbs';
 
-import type { WorkerRequest } from './types';
+import { GridFactory } from './grids/index';
+import { buildGeometry, registerGeometry } from './grids/latband/geometry';
+
+import type { WorkerRequest, WorkerTriangulateResponse } from './types';
 
 self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => {
+	if (message.data.type === 'geometry') {
+		registerGeometry(message.data.key, message.data.geometry);
+		return;
+	}
+
+	if (message.data.type === 'triangulate') {
+		const { key, file, mesh } = message.data;
+		let response: WorkerTriangulateResponse;
+		const transfer: ArrayBuffer[] = [];
+		try {
+			const geometry = await buildGeometry(file, mesh);
+			response = { type: 'triangulated', key, geometry };
+			// shared memory goes by reference, anything else is handed over
+			if (geometry.buffer instanceof ArrayBuffer) {
+				transfer.push(geometry.buffer);
+				for (const array of Object.values(geometry.triangulation)) transfer.push(array.buffer);
+			}
+		} catch (error) {
+			response = { type: 'triangulated', key, error: String(error) };
+		}
+		postMessage(response, { transfer });
+		return;
+	}
+
 	const key = message.data.key;
 
 	// Handle cancellation messages
@@ -31,6 +58,9 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 	if (!layers.some((layer) => layer.data.values)) {
 		throw new Error('No values provided');
 	}
+	// A grid whose geometry lives outside the bundle must be fetched before the
+	// samplers can build it synchronously.
+	await Promise.all(layers.map((layer) => GridFactory.preload(layer.domain.grid)));
 	const { sampleThresholdValue, sampleVector, gridSources } = createSamplers(layers, interpolation);
 
 	if (message.data.type == 'getImage') {
@@ -44,6 +74,16 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 		// Specialise the colour lookup to this tile's scale once, hoisting the
 		// per-pixel `switch` and the rgba index division out of the inner loop.
 		const sampleColor = makeColorSampler(colorScale, colorBlend);
+
+		// Grids that rasterise their native cells forward (ICON) fill the whole
+		// tile in one call: far faster than the per-pixel search below, with
+		// exact cell boundaries. A composite of such grids is merged from its
+		// layers' rasters, finest-first like the samplers; any other composite
+		// goes point by point through them. The raster holds raw values, so the
+		// threshold offset the samplers apply (see `sampleThresholdValue`) is
+		// added per pixel here, with the step of the layer the pixel came from.
+		const halfQuanta = layers.map((layer) => halfQuantum(layer.data.scaleFactor));
+		const tile = renderTileLayers(gridSources, x, y, z, tileSize, interpolation);
 
 		// Longitude depends only on the column (j), so resolve all tileSize values
 		// once up front instead of re-deriving them for every row — turns tileSize²
@@ -72,7 +112,9 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 
 				// Threshold-offset sample, so colour band edges stay off the
 				// quantization grid (see `sampleThresholdValue`).
-				const px = sampleThresholdValue(lat, lon);
+				const px = tile
+					? tile.values[ind] + halfQuanta[tile.layer ? tile.layer[ind] : tile.only]
+					: sampleThresholdValue(lat, lon);
 
 				if (isFinite(px)) {
 					const color = sampleColor(px, colorOut);

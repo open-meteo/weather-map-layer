@@ -53,7 +53,7 @@ map.on('load', () => {
 });
 ```
 
-Two files ship next to the module and are referenced with `new URL(..., import.meta.url)`: the tile render worker (`dist/worker.js`) and the file reader's WebAssembly binary (`dist/om_file_format.web.wasm`). Bundlers that understand that pattern (Vite, webpack 5, Rollup, Parcel) copy them into their output as assets without configuration. The worker starts with the protocol; the binary is fetched on the first data read, not at import time.
+Two files ship next to the module and are referenced with `new URL(..., import.meta.url)`: the tile render worker (`dist/worker.js`) and the file reader's WebAssembly binary (`dist/om_file_format.wasm`). Bundlers that understand that pattern (Vite, webpack 5, Rollup, Parcel) copy them into their output as assets without configuration. The worker starts with the protocol; the binary is fetched on the first data read, not at import time.
 
 ### HTML / UNPKG
 
@@ -63,7 +63,7 @@ The package ships as an ES module only, so load it from a `<script type="module"
 ```html
 <script type="module">
 	import * as maplibregl from 'https://unpkg.com/maplibre-gl@6.10.0/dist/maplibre-gl.mjs';
-	import * as OMWeatherMapLayer from 'https://unpkg.com/@openmeteo/weather-map-layer@0.3.4/dist/index.mjs'; // x-release-please-version
+	import * as OMWeatherMapLayer from 'https://unpkg.com/@openmeteo/weather-map-layer@0.4.0/dist/index.mjs'; // x-release-please-version
 
 	// Standard MapLibre GL JS setup
 	// ...
@@ -222,7 +222,7 @@ An example implementation with a useful case is available in the `examples/callb
 
 Some variables are not stored in the `.om` files but computed while reading them: wind speed and direction come from the `u`/`v` components, wave height is paired with the wave direction, and `vapour_pressure_deficit`, `wet_bulb_temperature_2m` and `apparent_temperature` are computed from the 2 m temperature and humidity (the Magnus formula for the dew point, Stull's fit for the wet-bulb temperature and Steadman's apparent temperature, as the Open-Meteo backend computes them). Each of these is a derivation rule, matching the requested variable name and listing the variables it is read from.
 
-What a model stores differs: `snowfall` is stored by some models and derived from `snowfall_water_equivalent` on others, wind comes as `u`/`v` components or as speed and direction, and ECMWF stores the dew point where other models store the relative humidity. A rule therefore sees the variables of the file it reads from and decides whether it applies. The stored field wins over a derived one, and a derived field needs all of its sources in the file (the first file of a run has no accumulations yet). Where not stored, the defaults derive `snowfall`, `rain`, `dew_point_2m`, `relative_humidity_2m`, `shortwave_radiation`, `direct_radiation`, `diffuse_radiation` and `wind_speed_*`/`wind_direction_*` from the components, and the humidity-derived fields take the dew point, the wind speed or the direct and diffuse radiation where a model stores those instead. The precipitation family (`precipitation`, `rain`, `showers`, `snowfall`, `snowfall_water_equivalent` and their ensemble `_mean` and `_spread`), which the files store as sums over each time step, is always shown per hour (mm/h, cm/h for snowfall), stored or derived, so a series of maps reads the same across a model's hourly, 3-hourly and 6-hourly steps. That needs the length of the file's time step, which the om protocol takes from the `delta_time_hours` parameter of the om URL: the host application sets it from the run's valid times (the gap to the previous valid time; the first step takes the gap to the next one), and a Capture API URL (`latest.json`, `in-progress.json`) gets it set while resolving, from the valid times it fetches anyway.
+What a model stores differs: `snowfall` is stored by some models and derived from `snowfall_water_equivalent` on others, wind comes as `u`/`v` components or as speed and direction, and ECMWF stores the dew point where other models store the relative humidity. A rule therefore sees the variables of the file it reads from and decides whether it applies. The stored field wins over a derived one, and a derived field needs all of its sources in the file (the first file of a run has no accumulations yet). Where not stored, the defaults derive `snowfall`, `rain`, `dew_point_2m`, `relative_humidity_2m`, `shortwave_radiation`, `direct_radiation`, `diffuse_radiation` and `wind_speed_*`/`wind_direction_*` from the components, and the humidity-derived fields take the dew point, the wind speed or the direct and diffuse radiation where a model stores those instead. The precipitation family (`precipitation`, `rain`, `showers`, `snowfall`, `snowfall_water_equivalent` and their ensemble `_mean` and `_spread`) and `runoff`, which the files store as sums over each time step, are always shown per hour (mm/h, cm/h for snowfall), stored or derived, so a series of maps reads the same across a model's hourly, 3-hourly and 6-hourly steps. That needs the length of the file's time step, which the om protocol takes from the `delta_time_hours` parameter of the om URL: the host application sets it from the run's valid times (the gap to the previous valid time; the first step takes the gap to the next one), and a Capture API URL (`latest.json`, `in-progress.json`) gets it set while resolving, from the valid times it fetches anyway.
 
 The defaults are exported as `defaultDerivationRules`; own rules are passed through `fileReaderConfig`:
 
@@ -344,6 +344,22 @@ The modifier suffix on `current_time_` controls the rounding granularity when sn
 | d        | Days       |
 | m        | Months     |
 
+## Native ICON Grids
+
+The DWD ICON domains (the `*_native` values) draw the model's own triangular cells instead of regridded data. The cell centres of each grid are a separate file (1–2.5 MB), with the mesh they form in a second, small one (up to half a megabyte). Both are downloaded the first time such a domain is shown and kept in the browser's Cache Storage (cache `grid-geometry`), so later page loads read them from there. The cell index and the arrays of the mesh are built from them once per page, in a worker; a grid without a mesh file (`mesh` in its grid definition) is triangulated there, which takes several times as long. Tiles, the GPU layer and point values then all interpolate on the same mesh, at full resolution: the hexagons the cell centres form, each filled as a fan around its centre. `linear` interpolates between a hexagon's centre and two neighbouring cells; `cubic` and `monotone` follow a cubic surface over the same fan that takes its slopes from the neighbouring cells and stays within the values around it. Zoomed out until a cell spans no more than a few pixels, the GPU layer draws the field from a regular lattice that holds the nearest cell of each of its nodes, built once per grid: the mesh would be millions of triangles in every frame there.
+
+With the view bounds set (`updateCurrentBounds`), a data file of these domains is read like any other, only for the view: the model numbers neighbouring cells close together, so a view needs a few runs of the cell array and a small share of the file. The arrays keep their full length, empty outside the view, so a cell's number stays its position.
+
+`onGridLoadProgress` reports both phases, e.g. for a progress display:
+
+```ts
+const unsubscribe = OMWeatherMapLayer.onGridLoadProgress(({ url, phase, loaded, total }) => {
+	// phase: 'download' (loaded of total bytes), 'triangulate', then 'ready' or 'error'
+});
+```
+
+On a cross-origin isolated page every worker shares one copy of the grid and its mesh. Elsewhere it has to be copied, so two workers receive a copy each and render the tiles of that grid.
+
 ## Indexed GRIB2 files (NOAA GFS archive)
 
 The protocol also reads GRIB2 files that come with an NCEP `.idx` inventory, such as NOAA's GFS archive on AWS Open Data (`noaa-gfs-bdp-pds`, every run since 2021). The inventory lists the byte offset of every message in the file, so a variable costs one small index fetch and one range request for its message; nothing else of the multi-hundred-megabyte file is downloaded. The message is decoded in the browser (complex packing with spatial differencing, as NCEP writes it) and cached, so other viewports and derived variables (wind speed from the components) reuse it.
@@ -383,8 +399,8 @@ The protocol handler resolves the seamless domain on the client side: the `lates
 
 | Domain value           | Constituent models (finest → base)                                                                         |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `dwd_icon_seamless`    | dwd_icon_d2 (zoom 3+) → dwd_icon_eu (zoom 2+) → dwd_icon                                                   |
-| `ncep_gfs_seamless`    | ncep_hrrr_conus (zoom 2+) → ncep_gfs025                                                                    |
+| `dwd_icon_seamless`    | dwd_icon_d2_native (zoom 3+) → dwd_icon_eu_native (zoom 2+) → dwd_icon_global_native                       |
+| `ncep_gfs_seamless`    | ncep_rrfs_conus (zoom 3+) → ncep_rrfs_north_america (zoom 2+) → ncep_gfs025                                |
 | `meteofrance_seamless` | meteofrance_arome_france0025 (zoom 3+) → meteofrance_arpege_europe (zoom 2+) → meteofrance_arpege_world025 |
 | `cmc_gem_seamless`     | cmc_gem_hrdps_west (zoom 4+) → cmc_gem_hrdps (zoom 3+) → cmc_gem_rdps_10km (zoom 2+) → cmc_gem_gdps_15km   |
 | `jma_seamless`         | jma_msm (zoom 3+) → jma_gsm                                                                                |

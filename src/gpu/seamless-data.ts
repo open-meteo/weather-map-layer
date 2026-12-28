@@ -9,6 +9,7 @@
  */
 import { resolveConcreteDomain } from '../domain-helpers';
 import { GridFactory } from '../grids/index';
+import type { LatBandGrid } from '../grids/latband/latband';
 import {
 	DEFAULT_MAX_STATES_WITH_DATA,
 	ensureData,
@@ -45,6 +46,8 @@ export interface GpuSeamlessLayerData {
 	gridUniforms: GpuGridUniforms;
 	/** Origin of the uncropped grid, anchoring the downsampled contour blocks. */
 	fullOrigin?: [number, number];
+	/** A native ICON grid, drawn as its mesh (gridKind 'latband'). */
+	latband?: LatBandGrid;
 }
 
 /** The sub-layers active for a zoom level (finest-first, minZoom gate). */
@@ -96,7 +99,8 @@ export const loadSeamlessLayer = async (
 		return null;
 	}
 
-	const domainBounds = GridFactory.create(concreteDomain.grid, null).getBounds() as Bounds;
+	// Known without the grid's geometry: a gated native layer never fetches its file
+	const domainBounds = GridFactory.bounds(concreteDomain.grid);
 	// The same URL and state-key substitution as the protocol's `resolveLayers`,
 	// so a sub-layer's state is shared with the CPU tiles for it.
 	const concreteBaseUrl = replaceUrlDomain(
@@ -125,27 +129,32 @@ export const loadSeamlessLayer = async (
 
 	const instance = getProtocolInstance(settings);
 
-	// The cap must cover every sub-layer of this composite, or loading the
-	// finest layers would evict the coarser ones within a single request.
+	// `maxStatesWithData` counts states, but callers size it in variables. A
+	// composite needs one state per sub-layer for a single variable, so the
+	// cap is scaled by the layer count like the protocol's own: otherwise a
+	// composite would keep a fraction of the timesteps a plain domain keeps,
+	// down to its finest layers evicting the coarser ones of the same request.
 	const state = getOrCreateState(
 		instance.stateByKey,
 		concreteKey,
 		concreteDataOptions,
 		concreteBaseUrl,
-		Math.max(settings.maxStatesWithData ?? DEFAULT_MAX_STATES_WITH_DATA, activeLayerCount),
-		exactCrop
+		(settings.maxStatesWithData ?? DEFAULT_MAX_STATES_WITH_DATA) * activeLayerCount,
+		exactCrop,
+		settings.maxStateBytes
 	);
 
 	try {
-		const data = await ensureData(state, instance.omFileReader, settings.postReadCallback, signal);
+		const [data] = await Promise.all([
+			ensureData(state, instance.omFileReader, settings.postReadCallback, signal),
+			GridFactory.preload(concreteDomain.grid)
+		]);
 		const values = data.values;
 		if (!values) return null;
 
 		const gridUniforms = computeGridUniforms(concreteDomain.grid, state.ranges);
-		const fullUniforms =
-			gridUniforms.gridKind === 'gaussian'
-				? undefined
-				: computeGridUniforms(concreteDomain.grid, null);
+		const lattice = gridUniforms.gridKind !== 'gaussian' && gridUniforms.gridKind !== 'latband';
+		const fullUniforms = lattice ? computeGridUniforms(concreteDomain.grid, null) : undefined;
 		return {
 			domain: concreteDomain,
 			values,
@@ -154,7 +163,11 @@ export const loadSeamlessLayer = async (
 			stateKey: concreteKey,
 			scaleFactor: data.scaleFactor,
 			gridUniforms,
-			fullOrigin: fullUniforms ? [fullUniforms.originX, fullUniforms.originY] : undefined
+			fullOrigin: fullUniforms ? [fullUniforms.originX, fullUniforms.originY] : undefined,
+			latband:
+				concreteDomain.grid.type === 'latband'
+					? (GridFactory.create(concreteDomain.grid, null) as LatBandGrid)
+					: undefined
 		};
 	} catch (error) {
 		if (error instanceof Error && error.name === 'AbortError') throw error;
