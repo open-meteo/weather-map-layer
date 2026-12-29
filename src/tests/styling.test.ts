@@ -82,6 +82,15 @@ describe('getColorScale', () => {
 		expect(getColor(runoff, 10, false)).not.toEqual(getColor(runoff, 0.1, false));
 	});
 
+	test.each(['wind_wave_period', 'wind_wave_peak_period', 'swell_wave_peak_period'])(
+		'%s uses the wave period scale in seconds',
+		(variable) => {
+			const period = getColorScale(variable, false);
+			expect(period.unit).toBe('s');
+			expect(period).toEqual(getColorScale('wave_period', false));
+		}
+	);
+
 	test('visibility resolves to its own metre scale', () => {
 		const scale = getColorScale('visibility', false);
 		expect(scale.unit).toBe('m');

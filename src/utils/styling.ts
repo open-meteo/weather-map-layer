@@ -201,6 +201,9 @@ export const COLOR_SCALES_WITH_ALIASES: ColorScales = {
 	tertiary_swell_wave_height: COLOR_SCALES['swell'],
 	wave_peak_period: COLOR_SCALES['swell_period'],
 	wave_period: COLOR_SCALES['swell_period'],
+	wind_wave_peak_period: COLOR_SCALES['swell_period'],
+	wind_wave_period: COLOR_SCALES['swell_period'],
+	swell_wave_peak_period: COLOR_SCALES['swell_period'],
 	swell_wave_period: COLOR_SCALES['swell_period'],
 	secondary_swell_wave_period: COLOR_SCALES['swell_period'],
 	tertiary_swell_wave_period: COLOR_SCALES['swell_period']
