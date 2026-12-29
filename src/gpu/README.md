@@ -113,14 +113,18 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   of a step or at explicit levels (the URL's `intervals` / colour-scale
   breakpoints), with the CPU contour style's modulo classes. They are traced
   on the contour lattice (contour-field.ts), not on the grid: the composite
-  value is written to a lattice fixed in the world, 4 px a cell at the tile
-  zoom of the view, sampled twice as fine and smoothed, and the raster pass
-  draws the lines of a cubic B-spline through it. The lines are therefore as
-  smooth over the whole world as close up, on every grid and across the
-  layers of a composite, and they morph with the temporal blend and follow
-  the globe and the terrain. The lattice and the smoothing are those of the
-  CPU contour tiles (utils/contours.ts), so the lines run under the labels of
-  those tiles. Requires `EXT_color_buffer_float` (else no lines are drawn).
+  value is written to a lattice fixed in the world, 2 px a cell at the tile
+  zoom of the view, and the raster pass draws the lines of a cubic B-spline
+  through it. Where the grid's cells are smaller than a couple of lattice
+  cells, the field is sampled twice as fine and smoothed lightly first
+  (`contourSampling`), so a view of the whole world does not trace every cell
+  of rough terrain as a ring; closer up the lattice holds the field as it is
+  and the lines run along the edges of the colour bands. This works alike on
+  every grid and across the layers of a composite, and the lines morph with
+  the temporal blend and follow the globe and the terrain. The lattice and
+  its sampling are those of the CPU contour tiles (utils/contours.ts), so the
+  lines run under the labels of those tiles. Requires
+  `EXT_color_buffer_float` (else no lines are drawn).
 - **Clipping**: rectangular bounds, and polygons through an in-shader mask
   (clip-mask.ts); `setClipping` restyles live without reloading data.
 - **Globe projection**: every pass compiles its vertex stage around

@@ -34,6 +34,7 @@ import { defaultOmProtocolSettings } from '../om-protocol';
 import { boundsIncluded } from '../utils/bounds';
 import { createClippingTester, resolveClippingOptions } from '../utils/clipping';
 import type { ResolvedClippingOptions } from '../utils/clipping';
+import { gridCellDegrees } from '../utils/contours';
 import { halfQuantum as computeHalfQuantum, lat2tile } from '../utils/math';
 import { parseRequest } from '../utils/parse-request';
 import { normalizeUrl, parseUrlComponents } from '../utils/parse-url';
@@ -160,6 +161,8 @@ interface PlainFrame extends RenderStyle {
 	sampler?: ArrowSampler;
 	/** URL-state key, labelling the texture for residency queries. */
 	stateKey: string;
+	/** Width of the grid's cells (gridCellDegrees): how the contour lattice samples it. */
+	cellDegrees: number;
 	/** Domain + variable identity, for the particle reseed on data switches. */
 	dataKey: string;
 	/** Full domain extent (lon/lat), for the particle budget of limited-area
@@ -712,7 +715,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			cropBounds: loaded.request.dataOptions.bounds,
 			intervals: renderOptions.intervals,
 			url,
-			fullOrigin: WeatherGpuLayer.fullOriginOf(loaded.domain.grid, gridUniforms)
+			fullOrigin: WeatherGpuLayer.fullOriginOf(loaded.domain.grid, gridUniforms),
+			cellDegrees: gridCellDegrees(loaded.domain.grid)
 		};
 
 		// Warm the value textures so the commit itself never uploads mid-frame;
@@ -1062,6 +1066,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		gl: WebGL2RenderingContext,
 		intervals: number[],
 		opacity: number,
+		/** Width of the finest grid cells among the passes (gridCellDegrees). */
+		cellDegrees: number,
 		passes: GpuDrawOptions[]
 	): GpuContourDraw | undefined {
 		const style = this.contourStyleDraw(intervals, opacity);
@@ -1072,6 +1078,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		const field = this.contourField.render(
 			{
 				zoom: map.getZoom(),
+				cellDegrees,
 				west: bounds.getWest(),
 				east: bounds.getEast(),
 				south: bounds.getSouth(),
@@ -1255,7 +1262,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			clipMask,
 			worldOffsets: mesh ? this.meshWorldOffsets(projection) : this.worldOffsets(projection)
 		};
-		const contours = this.contourDraw(gl, frame.intervals, opacity, [pass]);
+		const contours = this.contourDraw(gl, frame.intervals, opacity, frame.cellDegrees, [pass]);
 		if (this.drawRaster || contours) renderer.draw({ ...pass, contours });
 
 		if (!still) {
@@ -1622,7 +1629,13 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				clipMask,
 				worldOffsets: this.worldOffsets(projection)
 			};
-			const contours = this.contourDraw(gl, frame.intervals, opacity, [pass]);
+			const contours = this.contourDraw(
+				gl,
+				frame.intervals,
+				opacity,
+				Math.min(...drawnData.map((data) => gridCellDegrees(data.domain.grid))),
+				[pass]
+			);
 			if (this.drawRaster || contours) renderer.draw({ ...pass, contours });
 		}
 
@@ -1711,6 +1724,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			gl,
 			frame.intervals,
 			opacity,
+			Math.min(...drawnData.map((data) => gridCellDegrees(data.domain.grid))),
 			passes.map(({ pass }) => pass)
 		);
 		// Lines only, and none to draw: nothing at all

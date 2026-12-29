@@ -8,7 +8,7 @@
 // TypeScript sources load outside vitest's transformer.
 import { GridFactory } from '../grids/index';
 import { generateArrows } from '../utils/arrows';
-import { generateContours } from '../utils/contours';
+import { generateContours, gridCellDegrees } from '../utils/contours';
 import { tile2lat, tile2lon } from '../utils/math';
 import { parentPort } from 'node:worker_threads';
 import { PbfWriter } from 'pbf';
@@ -66,7 +66,16 @@ const renderVector = (job: BenchRenderJob): void => {
 	if (job.mode === 'contours') {
 		const sampleValue = (lat: number, lon: number) =>
 			grid.getInterpolatedValue(job.values, lat, lon, job.method);
-		generateContours(pbf, sampleValue, job.x, job.y, job.z, job.intervals ?? [], undefined);
+		generateContours(
+			pbf,
+			sampleValue,
+			job.x,
+			job.y,
+			job.z,
+			gridCellDegrees(job.grid),
+			job.intervals ?? [],
+			undefined
+		);
 	} else {
 		// Same sampler shape as src/worker.ts: magnitude with the selected
 		// method, direction linear.

@@ -1,38 +1,33 @@
 /**
  * The field the isolines are traced on: the composite value on a lattice that
- * is fixed in the world, a few screen pixels per cell, sampled finer than the
- * lattice and smoothed. A lattice value then stands for the field around its
- * node rather than for the one grid cell it sits on, which is what keeps a
- * view of the whole world from tracing every cell of rough terrain as a ring
- * of its own, and the lines are as smooth close up as zoomed out, whatever
- * grid the data lives on.
+ * is fixed in the world, a couple of screen pixels per cell. Where the cells
+ * of the grid are smaller than that, the field is sampled finer than the
+ * lattice and smoothed lightly (contourSampling): a lattice value then stands
+ * for the field around its node rather than for the one grid cell it sits on,
+ * which is what keeps a view of the whole world from tracing every cell of
+ * rough terrain as a ring of its own. Closer up the lattice holds the field
+ * as it is, and the lines run along the edges of the colour bands.
  *
- * The lattice and the smoothing are those of the CPU tiles (utils/contours.ts),
+ * The lattice and its sampling are those of the CPU tiles (utils/contours.ts),
  * so the lines drawn from this field run where the labels of those tiles sit.
  *
  * The raster shader writes the values (FragmentShaderSpec.field) through a
- * projection that maps the lattice onto the target; two smoothing passes and a
- * resolve onto the lattice nodes follow.
+ * projection that maps the lattice onto the target; the smoothing, where the
+ * grid needs any (contourSampling), and a resolve onto the lattice nodes follow.
  */
-import {
-	CONTOUR_CELLS,
-	CONTOUR_SMOOTH_PASSES as SMOOTH_PASSES,
-	CONTOUR_SUPERSAMPLE as SUPERSAMPLE
-} from '../utils/contours';
+import { CONTOUR_CELLS, contourSampling } from '../utils/contours';
 
 import { FULLSCREEN_VERTEX, buildProgram } from './program';
 import type { ProgramInfo } from './program';
 import type { GpuDrawOptions } from './renderer';
 import type { ProjectionShaderData } from './shader-source';
 
-/** Each pass reaches two samples further: what the clamped edge bleeds inwards. */
-const HALO = 2 * SMOOTH_PASSES;
 /** Lattice nodes kept around the view: the spline reads two either side. */
 const MARGIN = 4;
 /** The view snaps to blocks of this many cells, so a pan re-centres the lattice rarely. */
 const SNAP = 16;
 /** Largest side of the sample texture; a wider view takes a coarser lattice. */
-const MAX_SAMPLES = 2048;
+const MAX_SAMPLES = 4096;
 
 /** The resolved lattice as the raster shader reads it (u_contourField*). */
 export interface GpuContourField {
@@ -49,6 +44,8 @@ export interface GpuContourField {
 /** What is in view, in degrees; west past -180 or east past 180 on world copies. */
 export interface ContourFieldView {
 	zoom: number;
+	/** Width of the finest grid cells drawn (gridCellDegrees): decides the sampling. */
+	cellDegrees: number;
 	west: number;
 	east: number;
 	south: number;
@@ -148,12 +145,17 @@ export class ContourField {
 		let y0 = 0;
 		let y1 = 0;
 		let wrap = false;
+		let sampling = contourSampling(view.cellDegrees, level);
+		// Each pass reaches two samples further: what the clamped edge bleeds inwards
+		let halo = 0;
 		const mercatorY = (lat: number): number => {
 			const clamped = Math.max(-85.051129, Math.min(85.051129, lat));
 			const sin = Math.sin((clamped * Math.PI) / 180);
 			return 0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI);
 		};
 		for (; ; level--) {
+			sampling = contourSampling(view.cellDegrees, level);
+			halo = 2 * sampling.passes;
 			nodesPerWorld = CONTOUR_CELLS * Math.pow(2, level);
 			const snapDown = (v: number): number => Math.floor((v - MARGIN) / SNAP) * SNAP;
 			const snapUp = (v: number): number => Math.ceil((v + MARGIN) / SNAP) * SNAP;
@@ -166,25 +168,26 @@ export class ContourField {
 				x0 = 0;
 				x1 = nodesPerWorld - 1;
 			}
-			const widest = Math.max(x1 - x0, y1 - y0) * SUPERSAMPLE + 2 * HALO + 1;
+			const widest = Math.max(x1 - x0, y1 - y0) * sampling.supersample + 2 * halo + 1;
 			if (widest <= MAX_SAMPLES || level === 0) break;
 		}
 		if (x1 <= x0 || y1 <= y0) return undefined;
 
-		const haloX = wrap ? 0 : HALO;
+		const supersample = sampling.supersample;
+		const haloX = wrap ? 0 : halo;
 		const nodesX = x1 - x0 + 1;
 		const nodesY = y1 - y0 + 1;
-		const samplesX = (nodesX - 1) * SUPERSAMPLE + 1 + 2 * haloX + (wrap ? SUPERSAMPLE - 1 : 0);
-		const samplesY = (nodesY - 1) * SUPERSAMPLE + 1 + 2 * HALO;
+		const samplesX = (nodesX - 1) * supersample + 1 + 2 * haloX + (wrap ? supersample - 1 : 0);
+		const samplesY = (nodesY - 1) * supersample + 1 + 2 * halo;
 		const a = (this.samples[0] = this.ensureTarget(this.samples[0], samplesX, samplesY));
 		const b = (this.samples[1] = this.ensureTarget(this.samples[1], samplesX, samplesY));
 		const lattice = (this.lattice = this.ensureTarget(this.lattice, nodesX, nodesY));
 
 		// Mercator of the target's edges: sample k of an axis sits at the centre
 		// of texel k, and at (first + k) steps of the sample spacing in the world.
-		const step = 1 / (nodesPerWorld * SUPERSAMPLE);
-		const left = (x0 * SUPERSAMPLE - haloX - 0.5) * step;
-		const top = (y0 * SUPERSAMPLE - HALO - 0.5) * step;
+		const step = 1 / (nodesPerWorld * supersample);
+		const left = (x0 * supersample - haloX - 0.5) * step;
+		const top = (y0 * supersample - halo - 0.5) * step;
 		const sx = 2 / (samplesX * step);
 		const sy = 2 / (samplesY * step);
 		// prettier-ignore
@@ -252,7 +255,7 @@ export class ContourField {
 			gl.useProgram(smooth.program);
 			gl.uniform1i(smooth.uniforms.get('u_source') ?? null, 0);
 			gl.uniform1i(smooth.uniforms.get('u_wrap') ?? null, wrap ? samplesX : 0);
-			for (let pass = 0; pass < SMOOTH_PASSES; pass++) {
+			for (let pass = 0; pass < sampling.passes; pass++) {
 				gl.bindFramebuffer(gl.FRAMEBUFFER, b.fbo);
 				gl.bindTexture(gl.TEXTURE_2D, a.texture);
 				gl.uniform2i(smooth.uniforms.get('u_direction') ?? null, 1, 0);
@@ -269,7 +272,7 @@ export class ContourField {
 			gl.viewport(0, 0, nodesX, nodesY);
 			gl.bindTexture(gl.TEXTURE_2D, a.texture);
 			gl.uniform1i(resolve.uniforms.get('u_source') ?? null, 0);
-			gl.uniform3i(resolve.uniforms.get('u_layout') ?? null, haloX, HALO, SUPERSAMPLE);
+			gl.uniform3i(resolve.uniforms.get('u_layout') ?? null, haloX, halo, supersample);
 			gl.drawArrays(gl.TRIANGLES, 0, 3);
 			gl.bindVertexArray(null);
 		} finally {

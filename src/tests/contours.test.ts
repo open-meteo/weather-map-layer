@@ -16,10 +16,12 @@ const contoursOf = (
 	x: number,
 	y: number,
 	z: number,
-	intervals: number[]
+	intervals: number[],
+	// cells far smaller than the lattice of these tiles: sampled fine and smoothed
+	cellDegrees = 0.01
 ): Line[] => {
 	const pbf = new PbfWriter();
-	generateContours(pbf, sampleValue, x, y, z, intervals, undefined);
+	generateContours(pbf, sampleValue, x, y, z, cellDegrees, intervals, undefined);
 	const layer = new VectorTile(new PbfReader(pbf.finish())).layers.contours;
 	const lines: Line[] = [];
 	for (let i = 0; i < (layer?.length ?? 0); i++) {
@@ -88,6 +90,19 @@ describe('generateContours', () => {
 			const last = ring.points[ring.points.length - 1];
 			expect(first).toEqual(last);
 		}
+	});
+
+	it('keeps to the field where its cells are wider than the lattice', () => {
+		// A hill of 9 falling off over a few degrees: its level 4 is a circle
+		// around (20, -45), of a radius the field gives exactly. Cells this
+		// wide are sampled as they are, so the ring is as wide as the field's.
+		const hill: ValueSampler = (lat, lon) => 9 * Math.exp(-((lat - 20) ** 2 + (lon + 45) ** 2) / 6);
+		const radius = Math.sqrt(6 * Math.log(9 / 4));
+		const unitsPerDegree = VECTOR_TILE_EXTENT / (tile2lon(2, 2) - tile2lon(1, 2));
+		const [ring] = contoursOf(hill, 1, 1, 2, [4], 1).filter((line) => line.value === 4);
+		const xs = ring.points.map((point) => point.x);
+		const width = (Math.max(...xs) - Math.min(...xs)) / unitsPerDegree;
+		expect(Math.abs(width - 2 * radius)).toBeLessThan(0.05);
 	});
 
 	it('ends the lines where the data ends', () => {

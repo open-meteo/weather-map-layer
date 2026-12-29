@@ -3,7 +3,7 @@ import { PbfWriter } from 'pbf';
 import { generateArrows } from './utils/arrows';
 import { checkAgainstBounds } from './utils/bounds';
 import { clipRasterToPolygons } from './utils/clipping';
-import { generateContours } from './utils/contours';
+import { generateContours, gridCellDegrees } from './utils/contours';
 import { generateGridPoints } from './utils/grid-points';
 import { halfQuantum, tile2lat, tile2lon } from './utils/math';
 import { createSamplers, renderTileLayers } from './utils/samplers';
@@ -172,6 +172,7 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 				x,
 				y,
 				z,
+				gridCellDegrees(layers[0].domain.grid),
 				renderOptions.intervals,
 				clippingOptions,
 				halfQuantum(layers[0].data.scaleFactor) / 8

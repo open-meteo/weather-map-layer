@@ -6,6 +6,8 @@ import { tile2lat, tile2lon } from './math';
 import { command, writeLayer, zigzag } from './pbf';
 import type { ValueSampler } from './samplers';
 
+import type { GridData } from '../types';
+
 // prettier-ignore
 export const CASES: [number, number][][][] = [
 	[],					       // 0
@@ -138,17 +140,66 @@ const isAscending = (arr: number[]): boolean => {
 };
 
 /**
- * Cells per tile side of the lattice the isolines are traced on: 4 px of a
+ * Cells per tile side of the lattice the isolines are traced on: 2 px of a
  * 512 px tile. The lattice follows the tile, not the size of the raster, so
  * the lines are generalised by what a screen pixel covers at the tile's zoom.
  * The GPU layer traces its lines on the same lattice (gpu/contour-field.ts),
  * which is what puts them under the labels of these tiles.
  */
-export const CONTOUR_CELLS = 128;
-/** Field samples per lattice cell side, averaged by the smoothing below. */
-export const CONTOUR_SUPERSAMPLE = 2;
-/** Passes of the 1-4-6-4-1 kernel over the samples. */
-export const CONTOUR_SMOOTH_PASSES = 2;
+export const CONTOUR_CELLS = 256;
+
+/** How a grid is brought onto the lattice (see contourSampling). */
+export interface ContourSampling {
+	/** Field samples per lattice cell side. */
+	supersample: number;
+	/** Passes of the 1-4-6-4-1 kernel over the samples. */
+	passes: number;
+}
+
+/**
+ * How a grid with cells of `cellDegrees` is brought onto the lattice of tile
+ * zoom `z`. Cells a couple of lattice cells wide and wider are sampled as they
+ * are: the field between their points is as smooth as its interpolation, and
+ * the lines then run exactly along the edges of the colour bands. Smaller
+ * cells are sampled twice as fine as the lattice and smoothed lightly, so a
+ * lattice value stands for the field around its node rather than for the one
+ * cell it happens to sit on. Without that a tile of the whole world traces
+ * every cell of rough terrain as a ring of its own.
+ */
+export const contourSampling = (cellDegrees: number, z: number): ContourSampling => {
+	const latticeDegrees = 360 / (CONTOUR_CELLS * Math.pow(2, z));
+	return cellDegrees >= 2 * latticeDegrees
+		? { supersample: 1, passes: 0 }
+		: { supersample: 2, passes: 1 };
+};
+
+/**
+ * Roughly how wide the cells of a grid are, in degrees. Projected grids give
+ * their spacing in metres or, rotated, in degrees; a native ICON mesh only
+ * its number of cells over its extent.
+ */
+export const gridCellDegrees = (grid: GridData): number => {
+	switch (grid.type) {
+		case 'regular':
+			return grid.dx ?? (grid.longitude[1] - grid.longitude[0]) / Math.max(1, grid.nx - 1);
+		case 'gaussian':
+			return 180 / (2 * grid.gaussianGridLatitudeLines + 0.5);
+		case 'projectedFromBounds':
+			return (grid.latitude[1] - grid.latitude[0]) / Math.max(1, grid.ny - 1);
+		case 'projectedFromGeographicOrigin':
+		case 'projectedFromProjectedOrigin':
+			return grid.dx > 5 ? grid.dx / 111_000 : grid.dx;
+		case 'latband': {
+			const [west, south, east, north] = grid.bounds ?? [-180, -90, 180, 90];
+			const toRadians = Math.PI / 180;
+			// square degrees of the extent, as the sphere has them
+			const area =
+				((east - west) * (Math.sin(north * toRadians) - Math.sin(south * toRadians))) / toRadians;
+			return Math.sqrt(area / Math.max(1, grid.nx));
+		}
+	}
+};
+
 /**
  * Lattice cells traced beyond each tile edge. A line is rounded from its
  * neighbouring vertices, so both tiles sharing an edge need the same vertices
@@ -156,9 +207,9 @@ export const CONTOUR_SMOOTH_PASSES = 2;
  */
 const BUFFER = 3;
 /** Corner-cutting passes that round the traced polylines. */
-const ROUNDING_PASSES = 2;
+const ROUNDING_PASSES = 1;
 /** A closed ring no larger than this many lattice cells is noise, not a feature. */
-const SPECK_CELLS = 2;
+const SPECK_CELLS = 4;
 
 /** One pass of the 1-4-6-4-1 kernel along both axes of a square array, in place. */
 const smooth = (values: Float64Array, size: number, scratch: Float64Array): void => {
@@ -194,7 +245,7 @@ const smooth = (values: Float64Array, size: number, scratch: Float64Array): void
 };
 
 /**
- * The field on the contour lattice of a tile: sampled `CONTOUR_SUPERSAMPLE` times
+ * The field on the contour lattice of a tile: sampled `sampling.supersample` times
  * finer than the lattice and smoothed, so a lattice value stands for the
  * field around its node rather than for the one point it sits on. Without
  * this a tile of the whole world traces every grid cell of rough terrain as
@@ -209,14 +260,16 @@ const contourLattice = (
 	x: number,
 	y: number,
 	z: number,
-	valueOffset: number
+	valueOffset: number,
+	sampling: ContourSampling
 ): { values: Float64Array; lons: Float64Array; lats: Float64Array; size: number } => {
 	// Each pass reaches two samples further, which is how far the clamped
 	// array edge bleeds inwards: the halo keeps that out of the nodes.
-	const halo = 2 * CONTOUR_SMOOTH_PASSES;
-	const first = -BUFFER * CONTOUR_SUPERSAMPLE - halo;
-	const fineSize = (CONTOUR_CELLS + 2 * BUFFER) * CONTOUR_SUPERSAMPLE + 2 * halo + 1;
-	const perTile = CONTOUR_CELLS * CONTOUR_SUPERSAMPLE;
+	const { supersample, passes } = sampling;
+	const halo = 2 * passes;
+	const first = -BUFFER * supersample - halo;
+	const fineSize = (CONTOUR_CELLS + 2 * BUFFER) * supersample + 2 * halo + 1;
+	const perTile = CONTOUR_CELLS * supersample;
 
 	const fineLons = new Float64Array(fineSize);
 	const fineLats = new Float64Array(fineSize);
@@ -243,7 +296,7 @@ const contourLattice = (
 		}
 	}
 	const scratch = new Float64Array(fineSize * fineSize);
-	for (let pass = 0; pass < CONTOUR_SMOOTH_PASSES; pass++) {
+	for (let pass = 0; pass < passes; pass++) {
 		smooth(sums, fineSize, scratch);
 		smooth(weights, fineSize, scratch);
 	}
@@ -253,11 +306,11 @@ const contourLattice = (
 	const lons = new Float64Array(size);
 	const lats = new Float64Array(size);
 	for (let r = 0; r < size; r++) {
-		const fineRow = (halo + r * CONTOUR_SUPERSAMPLE) * fineSize;
+		const fineRow = (halo + r * supersample) * fineSize;
 		lons[r] = tile2lon(x + (r - BUFFER) / CONTOUR_CELLS, z);
 		lats[r] = tile2lat(y + (r - BUFFER) / CONTOUR_CELLS, z);
 		for (let c = 0; c < size; c++) {
-			const k = fineRow + halo + c * CONTOUR_SUPERSAMPLE;
+			const k = fineRow + halo + c * supersample;
 			// Mostly missing surroundings: the data ends here, and so do the lines
 			values[r * size + c] = weights[k] > 0.5 ? sums[k] / weights[k] : NaN;
 		}
@@ -299,6 +352,8 @@ export const generateContours = (
 	x: number,
 	y: number,
 	z: number,
+	/** Width of the cells of the grid the samples come from (gridCellDegrees). */
+	cellDegrees: number,
 	intervals: number[],
 	clippingOptions: ResolvedClippingOptions | undefined,
 	// Added to every sample so contour crossings fall off the quantization grid,
@@ -391,7 +446,14 @@ export const generateContours = (
 		}
 	};
 
-	const lattice = contourLattice(sampleValue, x, y, z, valueOffset);
+	const lattice = contourLattice(
+		sampleValue,
+		x,
+		y,
+		z,
+		valueOffset,
+		contourSampling(cellDegrees, z)
+	);
 
 	// Cell (j, i) lies between the lattice nodes j-1..j and i-1..i, in cells
 	// from the tile's north-west corner.
