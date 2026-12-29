@@ -162,10 +162,7 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 		}
 		if (renderOptions.drawContours) {
 			// Same threshold-offset sample as the raster, so contours align with
-			// the colour band edges, and an eighth of that offset more: levels
-			// half a step off the data's own (5887.5 over whole metres) are
-			// exactly where it puts every cell, and a field resting on a level
-			// has no side of it to be on.
+			// the colour band edges.
 			generateContours(
 				pbf,
 				sampleThresholdValue,
@@ -174,8 +171,7 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 				z,
 				gridCellDegrees(layers[0].domain.grid),
 				renderOptions.intervals,
-				clippingOptions,
-				halfQuantum(layers[0].data.scaleFactor) / 8
+				clippingOptions
 			);
 		}
 

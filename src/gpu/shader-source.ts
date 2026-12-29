@@ -1292,9 +1292,34 @@ bool isLevelMultiple(float level, float modulo) {
 	return abs(level - modulo * floor(level / modulo + 0.5)) < 0.01;
 }
 
-// The lattice at a mercator position: (value, its change per node along x and
-// along y, 1 where all sixteen nodes around have data).
-vec4 contourFieldAt(vec2 mercator) {
+// Alpha of the line of \`level\` at a pixel whose value is the sum of \`value\`
+// (see contourFieldAt) and changes by \`perPixel\` a pixel, drawn in the style of its class. Lines \`gap\` apart
+// fade out as they crowd below ~4px (the limb of the globe, a steep front
+// zoomed out).
+float contourLine(vec2 value, float level, float gap, float perPixel) {
+	float alpha = u_contourAlpha.x;
+	float widthPx = u_contourWidth.x;
+	if (isLevelMultiple(level, u_contourMods.z)) {
+		alpha = u_contourAlpha.w; widthPx = u_contourWidth.w;
+	} else if (isLevelMultiple(level, u_contourMods.y)) {
+		alpha = u_contourAlpha.z; widthPx = u_contourWidth.z;
+	} else if (isLevelMultiple(level, u_contourMods.x)) {
+		alpha = u_contourAlpha.y; widthPx = u_contourWidth.y;
+	}
+	// The base less the level first: both are large and close, the rest small
+	float dist = abs((value.x - level) + value.y);
+	float coverage = clamp(widthPx * 0.5 + 0.75 - dist / perPixel, 0.0, 1.0);
+	return coverage * alpha * smoothstep(2.0, 4.0, gap / perPixel);
+}
+
+// The lattice at a mercator position: (the value of the node before it, what
+// the spline adds to that, and its change per node along x and along y); the
+// value is the sum of the first two. False where one of the sixteen nodes
+// around has no data. The spline runs over the differences to that one node:
+// they are small where the values are large (a pressure of 1013 hPa changing
+// by thousandths between nodes), so a line keeps its place however far the map
+// zooms in, and a field that is level over the nodes is level exactly.
+bool contourFieldAt(vec2 mercator, out vec4 field) {
 	// Any world copy of the position lands on the lattice of the view
 	vec2 p = vec2(mod(mercator.x - u_contourFieldRect.x, 1.0), mercator.y - u_contourFieldRect.y)
 		* u_contourFieldRect.zw;
@@ -1314,35 +1339,45 @@ vec4 contourFieldAt(vec2 mercator) {
 	slope[3] = 0.5 * f2;
 	ivec2 first = ivec2(cell) - 1;
 	ivec2 size = u_contourFieldSize.xy;
-	vec4 result = vec4(0.0, 0.0, 0.0, 1.0);
-	for (int j = 0; j < 4; j++) {
-		for (int i = 0; i < 4; i++) {
-			ivec2 node = first + ivec2(i, j);
-			if (u_contourFieldSize.z == 1) node.x = (node.x % size.x + size.x) % size.x;
-			if (node.x < 0 || node.y < 0 || node.x >= size.x || node.y >= size.y) {
-				result.w = 0.0;
-				continue;
-			}
-			vec2 texel = texelFetch(u_contourField, node, 0).rg;
-			if (texel.g < 0.5) result.w = 0.0;
-			result.x += weight[i].x * weight[j].y * texel.r;
-			result.y += slope[i].x * weight[j].y * texel.r;
-			result.z += weight[i].x * slope[j].y * texel.r;
+	bool complete = true;
+	float base = 0.0;
+	field = vec4(0.0);
+	// The node before the position first: the others are taken relative to it
+	for (int n = 0; n < 16; n++) {
+		int i = (n + 1) % 4;
+		int j = ((n + 5) / 4) % 4;
+		ivec2 node = first + ivec2(i, j);
+		if (u_contourFieldSize.z == 1) node.x = (node.x % size.x + size.x) % size.x;
+		if (node.x < 0 || node.y < 0 || node.x >= size.x || node.y >= size.y) {
+			complete = false;
+			continue;
 		}
+		vec2 texel = texelFetch(u_contourField, node, 0).rg;
+		if (texel.g < 0.5) complete = false;
+		if (n == 0) base = texel.r;
+		float difference = texel.r - base;
+		field.y += weight[i].x * weight[j].y * difference;
+		field.z += slope[i].x * weight[j].y * difference;
+		field.w += weight[i].x * slope[j].y * difference;
 	}
-	return result;
+	field.x = base;
+	return complete;
 }`
 		: '';
 
 	const contourApply = spec.contours
 		? `
-	vec4 contourField = contourFieldAt(v_mercator);
-	if (u_contourOpacity > 0.0 && contourField.w > 0.0) {
-		float cv = contourField.x;
+	vec4 contourField;
+	if (u_contourOpacity > 0.0 && contourFieldAt(v_mercator, contourField)) {
+		float cv = contourField.x + contourField.y;
+		// The change of the value per screen pixel, from the slope of the
+		// lattice: its true length, so a line is as wide running diagonally as
+		// along an axis of the screen.
+		vec2 perMercator = contourField.zw * u_contourFieldRect.zw;
+		float vw = length(vec2(dot(perMercator, dFdx(v_mercator)), dot(perMercator, dFdy(v_mercator))));
 		float level;
-		float dist;
 		if (u_contourCount > 0) {
-			dist = 1.0e30;
+			float dist = 1.0e30;
 			level = 0.0;
 			for (int i = 0; i < 48; i++) {
 				if (i >= u_contourCount) break;
@@ -1351,29 +1386,22 @@ vec4 contourFieldAt(vec2 mercator) {
 			}
 		} else {
 			level = u_contourStep * floor(cv / u_contourStep + 0.5);
-			dist = abs(cv - level);
 		}
-		float lineAlpha = u_contourAlpha.x;
-		float widthPx = u_contourWidth.x;
-		if (isLevelMultiple(level, u_contourMods.z)) {
-			lineAlpha = u_contourAlpha.w; widthPx = u_contourWidth.w;
-		} else if (isLevelMultiple(level, u_contourMods.y)) {
-			lineAlpha = u_contourAlpha.z; widthPx = u_contourWidth.z;
-		} else if (isLevelMultiple(level, u_contourMods.x)) {
-			lineAlpha = u_contourAlpha.y; widthPx = u_contourWidth.y;
+		float lineA = contourLine(contourField.xy, level, u_contourMinGap, max(vw, 1.0e-30));
+		// Where the lines of every step crowd, those of the heavier classes
+		// still have room: they are a multiple of the step apart, and stay
+		// while the lines between them fade, instead of all going at once.
+		if (u_contourCount == 0) {
+			for (int k = 0; k < 3; k++) {
+				float modulo = u_contourMods[k];
+				if (modulo <= u_contourStep || !isLevelMultiple(modulo, u_contourStep)) continue;
+				float heavier = modulo * floor(cv / modulo + 0.5);
+				lineA = max(lineA, contourLine(contourField.xy, heavier, modulo, max(vw, 1.0e-30)));
+			}
 		}
-		// The change of the value per screen pixel, from the slope of the
-		// lattice: its true length, so a line is as wide running diagonally as
-		// along an axis of the screen.
-		vec2 perMercator = contourField.yz * u_contourFieldRect.zw;
-		float vw = length(vec2(dot(perMercator, dFdx(v_mercator)), dot(perMercator, dFdy(v_mercator))));
-		float coverage = clamp(widthPx * 0.5 + 0.75 - dist / max(vw, 1.0e-12), 0.0, 1.0);
-		// Fade out as neighbouring lines crowd below ~4px apart (the limb of
-		// the globe, a steep front zoomed out).
-		coverage *= smoothstep(2.0, 4.0, u_contourMinGap / max(vw, 1.0e-12));
-		// A field resting on a level has no line to draw, it would fill the area
-		coverage *= step(u_contourMinGap * 5.0e-5, vw);
-		float lineA = coverage * lineAlpha * u_contourOpacity;
+		// A field that is level has no line to draw: resting on one of the
+		// levels, it would fill with it
+		lineA *= step(u_contourMinGap * 1.0e-7, vw) * u_contourOpacity;
 		fragColor = vec4(
 			u_contourColor * lineA + fragColor.rgb * (1.0 - lineA),
 			lineA + fragColor.a * (1.0 - lineA)
@@ -1449,10 +1477,8 @@ ${
 	spec.field
 		? `
 	// With the threshold offset of the colours, so the lines run along the
-	// edges of the colour bands, and an eighth more: levels half a step off
-	// the data's own (5887.5 over whole metres) are exactly where that offset
-	// puts every cell, and a field resting on a level fills with line.
-	fragColor = vec4(value + 1.125 * u_halfQuantum, 1.0, 0.0, 1.0);
+	// edges of the colour bands.
+	fragColor = vec4(value + u_halfQuantum, 1.0, 0.0, 1.0);
 	return;`
 		: ''
 }
