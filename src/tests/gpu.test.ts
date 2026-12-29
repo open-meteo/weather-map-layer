@@ -101,7 +101,9 @@ describe('gpu shader source', () => {
 		});
 		expect(contours).toContain('u_contourLevels');
 		// traced on the contour lattice, not on the grid's own cells
-		expect(contours).toContain('contourFieldAt(v_mercator, contourField)');
+		expect(contours).toContain(
+			'contourFieldAt(v_mercator, contourValue, contourSlope, contourBend)'
+		);
 		expect(contours).not.toContain('fwidth');
 		expect(contours).toContain('u_contourOpacity');
 	});

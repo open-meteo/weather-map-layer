@@ -1293,10 +1293,10 @@ bool isLevelMultiple(float level, float modulo) {
 }
 
 // Alpha of the line of \`level\` at a pixel whose value is the sum of \`value\`
-// (see contourFieldAt) and changes by \`perPixel\` a pixel, drawn in the style of its class. Lines \`gap\` apart
-// fade out as they crowd below ~4px (the limb of the globe, a steep front
-// zoomed out).
-float contourLine(vec2 value, float level, float gap, float perPixel) {
+// (see contourFieldAt). \`perPixel\` is its change a pixel along its gradient
+// and \`bend\` how fast that change itself changes; lines \`gap\` apart fade out
+// as they crowd below ~4px (the limb of the globe, a steep front zoomed out).
+float contourLine(vec2 value, float level, float gap, float perPixel, float bend) {
 	float alpha = u_contourAlpha.x;
 	float widthPx = u_contourWidth.x;
 	if (isLevelMultiple(level, u_contourMods.z)) {
@@ -1307,19 +1307,30 @@ float contourLine(vec2 value, float level, float gap, float perPixel) {
 		alpha = u_contourAlpha.y; widthPx = u_contourWidth.y;
 	}
 	// The base less the level first: both are large and close, the rest small
-	float dist = abs((value.x - level) + value.y);
-	float coverage = clamp(widthPx * 0.5 + 0.75 - dist / perPixel, 0.0, 1.0);
-	return coverage * alpha * smoothstep(2.0, 4.0, gap / perPixel);
+	float offset = (value.x - level) + value.y;
+	float away = abs(offset);
+	// Pixels to where the field reaches the level, going straight towards it:
+	// the root of away - perPixel * s + curve * s * s / 2. The bend counts
+	// where the field flattens out next to a level without reaching it, the
+	// edge of an area resting just above one: a slope alone would promise a
+	// crossing there and outline the area on every side.
+	float curve = sign(offset) * bend;
+	float reach = perPixel * perPixel - 2.0 * curve * away;
+	if (reach < 0.0) return 0.0;
+	float dist = 2.0 * away / max(perPixel + sqrt(reach), 1.0e-30);
+	float coverage = clamp(widthPx * 0.5 + 0.75 - dist, 0.0, 1.0);
+	return coverage * alpha * smoothstep(2.0, 4.0, gap / max(perPixel, 1.0e-30));
 }
 
-// The lattice at a mercator position: (the value of the node before it, what
-// the spline adds to that, and its change per node along x and along y); the
-// value is the sum of the first two. False where one of the sixteen nodes
-// around has no data. The spline runs over the differences to that one node:
-// they are small where the values are large (a pressure of 1013 hPa changing
-// by thousandths between nodes), so a line keeps its place however far the map
-// zooms in, and a field that is level over the nodes is level exactly.
-bool contourFieldAt(vec2 mercator, out vec4 field) {
+// The lattice at a mercator position: \`value\` is the node before it and what
+// the spline adds to that (their sum is the value), \`slope\` its change per
+// node along x and y, \`bend\` its second derivatives (xx, xy, yy). False
+// where one of the sixteen nodes around has no data. The spline runs over the
+// differences to that one node: they are small where the values are large (a
+// pressure of 1013 hPa changing by thousandths between nodes), so a line keeps
+// its place however far the map zooms in, and a field that is level over the
+// nodes is level exactly.
+bool contourFieldAt(vec2 mercator, out vec2 value, out vec2 slope, out vec3 bend) {
 	// Any world copy of the position lands on the lattice of the view
 	vec2 p = vec2(mod(mercator.x - u_contourFieldRect.x, 1.0), mercator.y - u_contourFieldRect.y)
 		* u_contourFieldRect.zw;
@@ -1327,21 +1338,29 @@ bool contourFieldAt(vec2 mercator, out vec4 field) {
 	vec2 f = p - cell;
 	vec2 f2 = f * f;
 	vec2 f3 = f2 * f;
-	vec2 weight[4];
-	weight[0] = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
-	weight[1] = (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0;
-	weight[2] = (-3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0) / 6.0;
-	weight[3] = f3 / 6.0;
-	vec2 slope[4];
-	slope[0] = -0.5 * (1.0 - f) * (1.0 - f);
-	slope[1] = 1.5 * f2 - 2.0 * f;
-	slope[2] = -1.5 * f2 + f + 0.5;
-	slope[3] = 0.5 * f2;
+	// The cubic B-spline over four nodes, with its first and second derivative
+	vec2 w0[4];
+	w0[0] = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+	w0[1] = (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0;
+	w0[2] = (-3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0) / 6.0;
+	w0[3] = f3 / 6.0;
+	vec2 w1[4];
+	w1[0] = -0.5 * (1.0 - f) * (1.0 - f);
+	w1[1] = 1.5 * f2 - 2.0 * f;
+	w1[2] = -1.5 * f2 + f + 0.5;
+	w1[3] = 0.5 * f2;
+	vec2 w2[4];
+	w2[0] = 1.0 - f;
+	w2[1] = 3.0 * f - 2.0;
+	w2[2] = 1.0 - 3.0 * f;
+	w2[3] = f;
 	ivec2 first = ivec2(cell) - 1;
 	ivec2 size = u_contourFieldSize.xy;
 	bool complete = true;
 	float base = 0.0;
-	field = vec4(0.0);
+	value = vec2(0.0);
+	slope = vec2(0.0);
+	bend = vec3(0.0);
 	// The node before the position first: the others are taken relative to it
 	for (int n = 0; n < 16; n++) {
 		int i = (n + 1) % 4;
@@ -1356,25 +1375,45 @@ bool contourFieldAt(vec2 mercator, out vec4 field) {
 		if (texel.g < 0.5) complete = false;
 		if (n == 0) base = texel.r;
 		float difference = texel.r - base;
-		field.y += weight[i].x * weight[j].y * difference;
-		field.z += slope[i].x * weight[j].y * difference;
-		field.w += weight[i].x * slope[j].y * difference;
+		value.y += w0[i].x * w0[j].y * difference;
+		slope += vec2(w1[i].x * w0[j].y, w0[i].x * w1[j].y) * difference;
+		bend += vec3(w2[i].x * w0[j].y, w1[i].x * w1[j].y, w0[i].x * w2[j].y) * difference;
 	}
-	field.x = base;
+	value.x = base;
 	return complete;
 }`
 		: '';
 
 	const contourApply = spec.contours
 		? `
-	vec4 contourField;
-	if (u_contourOpacity > 0.0 && contourFieldAt(v_mercator, contourField)) {
-		float cv = contourField.x + contourField.y;
-		// The change of the value per screen pixel, from the slope of the
-		// lattice: its true length, so a line is as wide running diagonally as
-		// along an axis of the screen.
-		vec2 perMercator = contourField.zw * u_contourFieldRect.zw;
-		float vw = length(vec2(dot(perMercator, dFdx(v_mercator)), dot(perMercator, dFdy(v_mercator))));
+	vec2 contourValue;
+	vec2 contourSlope;
+	vec3 contourBend;
+	if (u_contourOpacity > 0.0
+		&& contourFieldAt(v_mercator, contourValue, contourSlope, contourBend)) {
+		// Data comes in steps, and a level can be one of them: the field then
+		// rests on it over whole areas, where the last bit of every sample
+		// decides on which side. A few of those bits up, it counts as above
+		// its level throughout, as it does in the tiles (>=), and the line
+		// runs along the lower edge of the area only.
+		contourValue.y += max(1.0e-6 * abs(contourValue.x), 1.0e-7 * u_contourMinGap);
+		float cv = contourValue.x + contourValue.y;
+		// Lattice nodes per screen pixel, along the screen's x and y: what
+		// turns the slope and the bend of the lattice into those on the screen
+		mat2 perPixel = mat2(
+			dFdx(v_mercator) * u_contourFieldRect.zw,
+			dFdy(v_mercator) * u_contourFieldRect.zw
+		);
+		// The change of the value per screen pixel: its true length, so a line
+		// is as wide running diagonally as along an axis of the screen
+		vec2 gradient = contourSlope * perPixel;
+		float vw = length(gradient);
+		// ... and how that change changes, going along it
+		vec2 along = gradient / max(vw, 1.0e-30);
+		mat2 hessian = transpose(perPixel)
+			* mat2(contourBend.x, contourBend.y, contourBend.y, contourBend.z)
+			* perPixel;
+		float bend = dot(along, hessian * along);
 		float level;
 		if (u_contourCount > 0) {
 			float dist = 1.0e30;
@@ -1387,7 +1426,7 @@ bool contourFieldAt(vec2 mercator, out vec4 field) {
 		} else {
 			level = u_contourStep * floor(cv / u_contourStep + 0.5);
 		}
-		float lineA = contourLine(contourField.xy, level, u_contourMinGap, max(vw, 1.0e-30));
+		float lineA = contourLine(contourValue, level, u_contourMinGap, vw, bend);
 		// Where the lines of every step crowd, those of the heavier classes
 		// still have room: they are a multiple of the step apart, and stay
 		// while the lines between them fade, instead of all going at once.
@@ -1396,12 +1435,10 @@ bool contourFieldAt(vec2 mercator, out vec4 field) {
 				float modulo = u_contourMods[k];
 				if (modulo <= u_contourStep || !isLevelMultiple(modulo, u_contourStep)) continue;
 				float heavier = modulo * floor(cv / modulo + 0.5);
-				lineA = max(lineA, contourLine(contourField.xy, heavier, modulo, max(vw, 1.0e-30)));
+				lineA = max(lineA, contourLine(contourValue, heavier, modulo, vw, bend));
 			}
 		}
-		// A field that is level has no line to draw: resting on one of the
-		// levels, it would fill with it
-		lineA *= step(u_contourMinGap * 1.0e-7, vw) * u_contourOpacity;
+		lineA *= u_contourOpacity;
 		fragColor = vec4(
 			u_contourColor * lineA + fragColor.rgb * (1.0 - lineA),
 			lineA + fragColor.a * (1.0 - lineA)
