@@ -22,6 +22,7 @@ import { FAN_VERTICES, MESH_TEX_WIDTH } from './latband-mesh';
 import type { LatBandMeshDraw } from './latband-mesh';
 import { buildProgram, uploadProjectionUniforms, variantKey } from './program';
 import {
+	LATTICE,
 	MISSING_SENTINEL,
 	fragmentSource,
 	latbandSmooth,
@@ -197,6 +198,22 @@ export interface GpuLayerDraw {
 	reveal?: number;
 	/** A native ICON grid's mesh and the part of it in view (gridKind 'latband'; single layer). */
 	mesh?: LatBandMeshDraw;
+	/**
+	 * The wind that carries this layer's field through an advected blend
+	 * (GpuDrawOptions.advect), on its grid: speed in m/s and the direction it
+	 * comes from.
+	 */
+	wind?: { magnitudeTexture: WebGLTexture; directionTexture: WebGLTexture };
+	/**
+	 * For a `mesh`: the field of both timesteps and its wind on a lattice of
+	 * the grid, which the mesh takes its drift from in an advected blend.
+	 */
+	lattice?: {
+		gridUniforms: GpuGridUniforms;
+		valuesTexture: WebGLTexture;
+		prevTexture: WebGLTexture;
+		wind: { magnitudeTexture: WebGLTexture; directionTexture: WebGLTexture };
+	};
 }
 
 /** A mesh's textures (see latbandVertexSource). */
@@ -238,16 +255,11 @@ export interface GpuDrawOptions {
 	/** Optional polygon clip mask multiplied into the output. */
 	clipMask?: GpuClipMask;
 	/**
-	 * Wind-advected temporal blend (one lattice layer, with `prevTexture`): the
-	 * wind's speed (m/s) and direction on the layer's grid, and the degrees of
-	 * latitude 1 m/s covers since the previous timestep and until the next.
+	 * Wind-advected temporal blend: the degrees of latitude a wind of 1 m/s
+	 * covers since the previous timestep and until the next. Takes effect
+	 * where every layer is a lattice with its `wind` and a previous texture.
 	 */
-	advect?: {
-		magnitudeTexture: WebGLTexture;
-		directionTexture: WebGLTexture;
-		sincePrevious: number;
-		untilNext: number;
-	};
+	advect?: { sincePrevious: number; untilNext: number };
 	/** Whole-world x offsets to draw (antimeridian copies). Default [0]. */
 	worldOffsets?: number[];
 	/** Isoline pass over the contour lattice (set opacity 0 for a lines-only draw). */
@@ -838,7 +850,12 @@ export class WeatherGpuRenderer {
 			contours: opts.contours !== undefined,
 			field: opts.field === true,
 			clipMask: opts.clipMask !== undefined,
-			advect: opts.advect !== undefined && layers.length === 1 && !layers[0].mesh
+			advect:
+				opts.advect !== undefined &&
+				(layers[0].mesh ? layers[0].lattice !== undefined : layers.every((layer) => layer.wind)) &&
+				(layers.length > 1
+					? multiTemporal
+					: (opts.prevTexture ?? layers[0].prevTexture) !== undefined)
 		};
 		const projection = opts.projection;
 		const elevation = projection.elevation;
@@ -902,17 +919,29 @@ export class WeatherGpuRenderer {
 			// A one-layer seamless composite carries its blend state per layer.
 			const prevTexture = opts.prevTexture ?? layers[0].prevTexture;
 			bindTexture('u_valuesPrev', prevTexture ?? layers[0].valuesTexture);
-			if (spec.advect && opts.advect) {
-				bindTexture('u_windMagnitude', opts.advect.magnitudeTexture);
-				bindTexture('u_windDirection', opts.advect.directionTexture);
-				gl.uniform2f(u('u_advect'), opts.advect.sincePrevious, opts.advect.untilNext);
-			}
 			gl.uniform1f(u('u_mix'), prevTexture ? (opts.mix ?? 1) : 1);
 		} else if (multiTemporal) {
 			for (let i = 0; i < layers.length; i++) {
 				bindTexture(`u_valuesPrev${i}`, layers[i].prevTexture!);
 			}
 			gl.uniform1f(u('u_mix'), opts.mix ?? 1);
+		}
+
+		if (spec.advect && opts.advect) {
+			const lattice = layers[0].mesh && layers[0].lattice;
+			if (lattice) {
+				bindTexture('u_latticeValues', lattice.valuesTexture);
+				bindTexture('u_latticePrev', lattice.prevTexture);
+				bindTexture('u_latticeWindMagnitude', lattice.wind.magnitudeTexture);
+				bindTexture('u_latticeWindDirection', lattice.wind.directionTexture);
+				uploadGridLayerUniforms(gl, u, LATTICE, lattice);
+			} else {
+				layers.forEach((layer, i) => {
+					bindTexture(`u_windMagnitude${i}`, layer.wind!.magnitudeTexture);
+					bindTexture(`u_windDirection${i}`, layer.wind!.directionTexture);
+				});
+			}
+			gl.uniform2f(u('u_advect'), opts.advect.sincePrevious, opts.advect.untilNext);
 		}
 
 		uploadProjectionUniforms(gl, u, projection.data);
