@@ -113,7 +113,7 @@ describe('gpu shader source', () => {
 			field: true
 		});
 		// with the threshold offset, so the lines run along the colour bands
-		expect(field).toContain('fragColor = vec4(value + u_halfQuantum, 1.0, 0.0, 1.0);');
+		expect(field).toContain('fragColor = vec4(value + 1.125 * u_halfQuantum, 1.0, 0.0, 1.0);');
 		expect(field).not.toContain('u_contourLevels');
 	});
 

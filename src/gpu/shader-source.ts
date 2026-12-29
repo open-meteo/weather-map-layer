@@ -1449,8 +1449,10 @@ ${
 	spec.field
 		? `
 	// With the threshold offset of the colours, so the lines run along the
-	// edges of the colour bands.
-	fragColor = vec4(value + u_halfQuantum, 1.0, 0.0, 1.0);
+	// edges of the colour bands, and an eighth more: levels half a step off
+	// the data's own (5887.5 over whole metres) are exactly where that offset
+	// puts every cell, and a field resting on a level fills with line.
+	fragColor = vec4(value + 1.125 * u_halfQuantum, 1.0, 0.0, 1.0);
 	return;`
 		: ''
 }
