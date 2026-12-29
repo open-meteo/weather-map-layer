@@ -1,6 +1,6 @@
 import { buildArrowAnchors } from '../gpu/arrows';
 import { LUT_SIZE, buildColorLut } from '../gpu/color-lut';
-import { downsampleRegular, downsampleVectorGrid } from '../gpu/downsample';
+import { downsampleVectorGrid } from '../gpu/downsample';
 import { computeGridUniforms } from '../gpu/grid-uniforms';
 import { updateFragmentSource } from '../gpu/particles';
 import { valueTextureLayout } from '../gpu/renderer';
@@ -100,8 +100,23 @@ describe('gpu shader source', () => {
 			contours: true
 		});
 		expect(contours).toContain('u_contourLevels');
-		expect(contours).toContain('fwidth(value)');
+		// traced on the contour lattice, not on the grid's own cells
+		expect(contours).toContain(
+			'contourFieldAt(v_mercator, contourValue, contourSlope, contourBend)'
+		);
+		expect(contours).not.toContain('fwidth');
 		expect(contours).toContain('u_contourOpacity');
+	});
+
+	it('writes values instead of colours for the contour lattice', () => {
+		const field = fragmentSource({
+			layers: [{ gridKind: 'gaussian' }],
+			interpolation: 'linear',
+			field: true
+		});
+		// with the threshold offset, so the lines run along the colour bands
+		expect(field).toContain('fragColor = vec4(value + u_halfQuantum, 1.0, 0.0, 1.0);');
+		expect(field).not.toContain('u_contourLevels');
 	});
 
 	it('builds the vertex shader around the map projection prelude', () => {
@@ -364,30 +379,6 @@ describe('gpu arrow anchors', () => {
 		}
 		expect(east).toBeGreaterThan(0);
 		expect(west).toBeGreaterThan(0);
-	});
-});
-
-describe('gpu contour downsampling', () => {
-	it('box-averages NaN-aware blocks aligned by the skip offsets', () => {
-		// 5 x 4 grid, factor 2, one column skipped: 2 x 2 blocks starting at column 1
-		const nx = 5;
-		const ny = 4;
-		const values = new Float32Array(nx * ny);
-		for (let i = 0; i < values.length; i++) values[i] = i;
-		values[1 * nx + 1] = NaN;
-		const ds = downsampleRegular(values, nx, ny, 2, 1, 0);
-		expect(ds).toBeDefined();
-		expect(ds!.nx).toBe(2);
-		expect(ds!.ny).toBe(2);
-		// block (0,0) holds cells 1, 2, NaN, 7: the mean of the finite ones
-		expect(ds!.values[0]).toBeCloseTo((1 + 2 + 7) / 3, 5);
-		// block (1,0) holds cells 3, 4, 8, 9
-		expect(ds!.values[1]).toBeCloseTo(6, 5);
-		// cached per source array, factor and alignment
-		expect(downsampleRegular(values, nx, ny, 2, 1, 0)).toBe(ds);
-		expect(downsampleRegular(values, nx, ny, 2, 0, 0)).not.toBe(ds);
-		// too few blocks for an isoline
-		expect(downsampleRegular(values, nx, ny, 4)).toBeUndefined();
 	});
 });
 

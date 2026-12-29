@@ -8,7 +8,7 @@
 // TypeScript sources load outside vitest's transformer.
 import { GridFactory } from '../grids/index';
 import { generateArrows } from '../utils/arrows';
-import { generateContours } from '../utils/contours';
+import { generateContours, gridCellDegrees } from '../utils/contours';
 import { tile2lat, tile2lon } from '../utils/math';
 import { parentPort } from 'node:worker_threads';
 import { PbfWriter } from 'pbf';
@@ -72,7 +72,7 @@ const renderVector = (job: BenchRenderJob): void => {
 			job.x,
 			job.y,
 			job.z,
-			job.tileSize,
+			gridCellDegrees(job.grid),
 			job.intervals ?? [],
 			undefined
 		);

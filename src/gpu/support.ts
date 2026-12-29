@@ -9,7 +9,8 @@ export interface GpuSupport {
 	webgl2: boolean;
 	/**
 	 * Float render targets (EXT_color_buffer_float): without them the particle
-	 * pass and terrain draping stay off while rasters, arrows and contours draw.
+	 * pass, the contour lines and terrain draping stay off while rasters and
+	 * arrows draw.
 	 */
 	particles: boolean;
 	/**
