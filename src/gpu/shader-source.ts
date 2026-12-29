@@ -67,11 +67,18 @@ export interface FragmentShaderSpec {
 	 * rectangular u_clipBounds clip stays independent of this.
 	 */
 	clipMask?: boolean;
+	/**
+	 * Wind-advected temporal blend (one lattice layer): instead of mixing the
+	 * two timesteps in place, the previous field is read upwind and the next
+	 * one downwind of where the wind carries the air between them, so rain and
+	 * cloud drift with the flow through the blend.
+	 */
+	advect?: boolean;
 }
 
 export const shaderKey = (spec: FragmentShaderSpec): string =>
 	spec.layers.map((l) => `${l.gridKind}:${l.projectionName ?? ''}`).join('|') +
-	`|${spec.interpolation}${spec.temporal ? '|t' : ''}${spec.contours ? '|ct' : ''}${spec.field ? '|fd' : ''}${spec.clipMask ? '|cm' : ''}`;
+	`|${spec.interpolation}${spec.temporal ? '|t' : ''}${spec.contours ? '|ct' : ''}${spec.field ? '|fd' : ''}${spec.clipMask ? '|cm' : ''}${spec.advect ? '|adv' : ''}`;
 
 /**
  * MapLibre's per-projection shader chunk for custom layers
@@ -1231,7 +1238,9 @@ export const fragmentSource = (spec: FragmentShaderSpec): string => {
 		// from R32F textures to a finite value that then colours as scale min/max.
 		'precision highp sampler2D;'
 	];
-	parts.push(latband ? COMMON : samplingSource(spec));
+	// A mesh has no sampler to read the field with away from its own point
+	const advect = single && !latband && spec.advect === true;
+	parts.push(latband ? COMMON : samplingSource(advect ? { ...spec, vector: true } : spec));
 
 	// In-shader temporal blend between two timesteps on the same grids.
 	const multiTemporal = !single && spec.temporal === true;
@@ -1243,11 +1252,40 @@ export const fragmentSource = (spec: FragmentShaderSpec): string => {
 	const prevValue = latband
 		? `latbandValue(${latbandArguments(spec.interpolation, 'Prev')})`
 		: `blendedValue(lat, lon${prevArgs})`;
+	// Semi-Lagrangian blend: the air at this point was upwind of it at the
+	// previous timestep and will be downwind at the next, so those are the
+	// places the two fields are read at. Where the wind or one of the two
+	// readings is missing, the plain mix in place stands.
+	const advectChunk = advect
+		? `
+		vec2 wind = blendedVector(lat, lon, u_windMagnitude, u_windDirection);
+		if (!isMissing(wind.x)) {
+			// degrees of longitude per degree of latitude; the poles are left alone
+			float narrowing = max(cos(radians(lat)), 0.2);
+			float vUp = blendedValue(
+				lat - wind.y * u_advect.x, lon - wind.x * u_advect.x / narrowing${prevArgs});
+			float vDown = blendedValue(
+				lat + wind.y * u_advect.y, lon + wind.x * u_advect.y / narrowing${currentArgs});
+			if (!isMissing(vUp) && !isMissing(vDown)) {
+				vPrev = vUp;
+				value = vDown;
+			}
+		}`
+		: '';
+	const advectUniforms = advect
+		? `
+// The wind that carries the field: speed in m/s, and where it comes from.
+uniform sampler2D u_windMagnitude;
+uniform sampler2D u_windDirection;
+// Degrees of latitude a wind of 1 m/s covers since the previous timestep (x)
+// and until the next one (y).
+uniform vec2 u_advect;`
+		: '';
 	const temporal =
 		single || multiTemporal
 			? `
 	if (u_mix < 1.0) {
-		float vPrev = ${prevValue};
+		float vPrev = ${prevValue};${advectChunk}
 		if (!isMissing(value) && !isMissing(vPrev)) {
 			value = mix(vPrev, value, u_mix);
 		} else if (isMissing(value)) {
@@ -1471,7 +1509,7 @@ uniform vec4 u_clipMaskRect;`
 	const clipMaskApply = spec.clipMask ? '\n	fragColor *= clipMaskA;' : '';
 
 	parts.push(`
-${prevUniforms}
+${prevUniforms}${advectUniforms}
 ${contourUniforms}
 ${clipMaskUniforms}
 

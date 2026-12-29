@@ -157,6 +157,10 @@ interface PlainFrame extends RenderStyle {
 	/** Identity of the grid geometry; temporal blending requires equal signatures. */
 	gridSignature: string;
 	halfQuantum: number;
+	/** The wind the temporal blend carries the field along (setAdvection), on the frame's grid. */
+	advect?: { speed: Float32Array; direction: Float32Array };
+	/** Valid time of the timestep (UTC ms), where the URL names one. */
+	timeMs?: number;
 	/** Wind sampler for the arrow pass; only set when the data has directions. */
 	sampler?: ArrowSampler;
 	/** URL-state key, labelling the texture for residency queries. */
@@ -309,7 +313,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private failed = false;
 
 	private current: PlainFrame | undefined;
-	private previous: Pick<PlainFrame, 'values' | 'gridUniforms'> | undefined;
+	private previous: Pick<PlainFrame, 'values' | 'gridUniforms' | 'timeMs'> | undefined;
+	/** Wind variables for the advected temporal blend, tried in order (setAdvection). */
+	private advectVariables: string[] = [];
+	/** `domain|variable` of the winds a domain turned out not to have. */
+	private advectUnavailable = new Set<string>();
 	private fadeStart = 0;
 	/**
 	 * Blend factor of a pair held by setUrlPair (0 = first URL, 1 = second).
@@ -679,6 +687,35 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			from = { values: fromLoaded.data.values, directions: fromLoaded.data.directions };
 		}
 
+		// The wind the temporal blend carries this field along: the first of the
+		// configured variables the domain has, read from the same file on the
+		// same crop. A mesh cannot be read away from its own points, so a
+		// native ICON grid keeps the plain blend.
+		let advect: PlainFrame['advect'];
+		for (const variable of latband ? [] : this.advectVariables) {
+			const unavailable = `${loaded.domain.value}|${variable}`;
+			if (this.advectUnavailable.has(unavailable)) continue;
+			try {
+				const windUrl = url.replace(/([?&])variable=[^&]*/, `$1variable=${variable}`);
+				const wind = await loadOmUrl(windUrl, this.settings, signal, held !== undefined);
+				if (sequence !== this.loadSequence) return null;
+				if (!wind.data.values || !wind.data.directions) {
+					this.advectUnavailable.add(unavailable);
+					continue;
+				}
+				const windUniforms = computeGridUniforms(wind.domain.grid, wind.ranges);
+				// Another crop than the field's (the view moved between the two
+				// reads): no wind for this frame, the next one reads both again
+				if (windUniforms.nx === gridUniforms.nx && windUniforms.ny === gridUniforms.ny) {
+					advect = { speed: wind.data.values, direction: wind.data.directions };
+				}
+				break;
+			} catch (error) {
+				if (isAbortError(error)) throw error;
+				this.advectUnavailable.add(unavailable);
+			}
+		}
+
 		// The same per-point sampling the tile worker uses: magnitude with the
 		// selected method, direction blended circularly.
 		const directions = loaded.data.directions;
@@ -706,6 +743,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			colorScale: renderOptions.colorScale,
 			colorBlend: renderOptions.colorBlend,
 			halfQuantum: computeHalfQuantum(loaded.data.scaleFactor),
+			advect,
+			timeMs: WeatherGpuLayer.timeOf(url),
 			clipBounds: loaded.request.clippingOptions?.bounds,
 			clipping: loaded.request.clippingOptions,
 			sampler,
@@ -726,6 +765,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			const g = gridUniforms;
 			await this.warmRasterTexture(latband, values, g, frame.stateKey);
 			if (sequence !== this.loadSequence) return null;
+			if (advect) {
+				await this.renderer.warmValueTexture(advect.speed, g.nx, g.ny);
+				await this.renderer.warmValueTexture(advect.direction, g.nx, g.ny);
+				if (sequence !== this.loadSequence) return null;
+			}
 			if (directions && this.particlesReadDirections(g)) {
 				await this.renderer.warmValueTexture(directions, g.nx, g.ny);
 				if (sequence !== this.loadSequence) return null;
@@ -781,7 +825,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				// replaces the fade timer. The neighbouring pair or a re-crop swaps
 				// in place; another variable or domain dissolves.
 				if (this.current?.dataKey !== frame.dataKey) this.beginCrossfade();
-				this.previous = { values: from.values, gridUniforms: frame.gridUniforms };
+				this.previous = {
+					values: from.values,
+					gridUniforms: frame.gridUniforms,
+					timeMs: held && WeatherGpuLayer.timeOf(held.fromUrl)
+				};
 				this.arrowPrevSampler = from.sampler;
 				this.particlePrev = from.directions
 					? { values: from.values, directions: from.directions }
@@ -813,9 +861,18 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				// A commit landing mid-blend continues from the values on screen:
 				// the half-blended field becomes the new morph origin instead of
 				// jumping to the old target first.
+				// ... and so does its time: the blend on screen lies between the
+				// two timesteps it was made of.
+				const snapshot = this.blendSnapshot();
+				const from = this.previous?.timeMs;
+				const to = this.current.timeMs;
 				this.previous = {
-					values: this.blendSnapshot() ?? this.current.values,
-					gridUniforms: this.current.gridUniforms
+					values: snapshot ?? this.current.values,
+					gridUniforms: this.current.gridUniforms,
+					timeMs:
+						snapshot && from !== undefined && to !== undefined
+							? from + (to - from) * this.blendMix()
+							: to
 				};
 				this.arrowPrevSampler = this.current.sampler;
 				// Same grid geometry, so the particle pass can morph the wind
@@ -832,7 +889,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 					this.arrowPrevSampler = undefined;
 				} else {
 					// Morph from the shown field re-resolved on the new geometry.
-					this.previous = { values: recropped, gridUniforms: frame.gridUniforms };
+					this.previous = {
+						values: recropped,
+						gridUniforms: frame.gridUniforms,
+						timeMs: this.current.timeMs
+					};
 					this.arrowPrevSampler = this.current.sampler;
 					this.fadeStart = performance.now();
 				}
@@ -1003,6 +1064,30 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			this.particleLastTime = 0;
 		}
 		this.map?.triggerRepaint();
+	}
+
+	/**
+	 * Configure (or remove) the wind-advected temporal blend: while one
+	 * timestep morphs into the next, the field is carried along the wind
+	 * between them instead of fading in place, so rain and cloud drift with the
+	 * flow. `variables` are wind variables of the same file (a speed with its
+	 * direction, or a u-component with its v), tried in order: the first one
+	 * the domain has is used, and a domain with none keeps the plain blend.
+	 * Which wind carries a field is the host's to say: the flow at the height
+	 * of the cloud, not the wind at the ground. Applies from the next URL on.
+	 * Plain lattice grids only: a seamless composite and a native ICON grid
+	 * keep the plain blend.
+	 */
+	setAdvection(variables: string[] | undefined): void {
+		this.advectVariables = variables ? [...variables] : [];
+		this.map?.triggerRepaint();
+	}
+
+	/** Valid time of the timestep an om URL names (UTC ms), if it names one. */
+	private static timeOf(url: string): number | undefined {
+		const match = url.match(/(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})\.om/);
+		if (!match) return undefined;
+		return Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5]);
 	}
 
 	/**
@@ -1243,6 +1328,26 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		const clipMask = frame.clipping?.polygons ? renderer.getClipMask(frame.clipping) : undefined;
 		const g = frame.gridUniforms;
 		const mesh = lattice ? undefined : frame.latband;
+
+		// Advected blend: the field drifts along the wind between the two
+		// timesteps. The displacement is split over the morph, what lies behind
+		// (mix) and what is still to come (1 - mix), and carries the sign of the
+		// step, so stepping back in time rewinds the drift. Over more than six
+		// hours a straight line along one wind field is no path any more.
+		let advect: GpuDrawOptions['advect'];
+		const fromMs = this.previous?.timeMs;
+		if (prevTexture && frame.advect && !frame.latband && fromMs !== undefined && frame.timeMs) {
+			const seconds = (frame.timeMs - fromMs) / 1000;
+			if (seconds !== 0 && Math.abs(seconds) <= 6 * 3600) {
+				const degreesPerMps = seconds / 111_320;
+				advect = {
+					magnitudeTexture: renderer.getValueTexture(frame.advect.speed, g.nx, g.ny),
+					directionTexture: renderer.getValueTexture(frame.advect.direction, g.nx, g.ny),
+					sincePrevious: mix * degreesPerMps,
+					untilNext: (1 - mix) * degreesPerMps
+				};
+			}
+		}
 		const pass: GpuDrawOptions = {
 			projection,
 			layers: [
@@ -1255,6 +1360,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			interpolation: frame.interpolation,
 			prevTexture,
 			mix,
+			advect,
 			lut: renderer.getLut(frame.colorScale, frame.colorBlend),
 			halfQuantum: frame.halfQuantum,
 			opacity: this.drawRaster ? opacity : 0,

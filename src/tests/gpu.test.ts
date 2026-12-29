@@ -108,6 +108,35 @@ describe('gpu shader source', () => {
 		expect(contours).toContain('u_contourOpacity');
 	});
 
+	it('carries the field along the wind through the temporal blend', () => {
+		const plain = fragmentSource({ layers: [{ gridKind: 'regular' }], interpolation: 'linear' });
+		expect(plain).not.toContain('u_windMagnitude');
+
+		const advected = fragmentSource({
+			layers: [{ gridKind: 'gaussian' }],
+			interpolation: 'cubic',
+			advect: true
+		});
+		// the previous field upwind, the next one downwind
+		expect(advected).toContain('lat - wind.y * u_advect.x');
+		expect(advected).toContain('lat + wind.y * u_advect.y');
+
+		// a composite and a native ICON mesh keep the plain blend
+		const composite = fragmentSource({
+			layers: [{ gridKind: 'regular' }, { gridKind: 'regular' }],
+			interpolation: 'linear',
+			temporal: true,
+			advect: true
+		});
+		expect(composite).not.toContain('u_windMagnitude');
+		const mesh = fragmentSource({
+			layers: [{ gridKind: 'latband' }],
+			interpolation: 'linear',
+			advect: true
+		});
+		expect(mesh).not.toContain('u_windMagnitude');
+	});
+
 	it('writes values instead of colours for the contour lattice', () => {
 		const field = fragmentSource({
 			layers: [{ gridKind: 'gaussian' }],

@@ -237,6 +237,17 @@ export interface GpuDrawOptions {
 	clipBounds?: Bounds;
 	/** Optional polygon clip mask multiplied into the output. */
 	clipMask?: GpuClipMask;
+	/**
+	 * Wind-advected temporal blend (one lattice layer, with `prevTexture`): the
+	 * wind's speed (m/s) and direction on the layer's grid, and the degrees of
+	 * latitude 1 m/s covers since the previous timestep and until the next.
+	 */
+	advect?: {
+		magnitudeTexture: WebGLTexture;
+		directionTexture: WebGLTexture;
+		sincePrevious: number;
+		untilNext: number;
+	};
 	/** Whole-world x offsets to draw (antimeridian copies). Default [0]. */
 	worldOffsets?: number[];
 	/** Isoline pass over the contour lattice (set opacity 0 for a lines-only draw). */
@@ -826,7 +837,8 @@ export class WeatherGpuRenderer {
 			temporal: multiTemporal,
 			contours: opts.contours !== undefined,
 			field: opts.field === true,
-			clipMask: opts.clipMask !== undefined
+			clipMask: opts.clipMask !== undefined,
+			advect: opts.advect !== undefined && layers.length === 1 && !layers[0].mesh
 		};
 		const projection = opts.projection;
 		const elevation = projection.elevation;
@@ -890,6 +902,11 @@ export class WeatherGpuRenderer {
 			// A one-layer seamless composite carries its blend state per layer.
 			const prevTexture = opts.prevTexture ?? layers[0].prevTexture;
 			bindTexture('u_valuesPrev', prevTexture ?? layers[0].valuesTexture);
+			if (spec.advect && opts.advect) {
+				bindTexture('u_windMagnitude', opts.advect.magnitudeTexture);
+				bindTexture('u_windDirection', opts.advect.directionTexture);
+				gl.uniform2f(u('u_advect'), opts.advect.sincePrevious, opts.advect.untilNext);
+			}
 			gl.uniform1f(u('u_mix'), prevTexture ? (opts.mix ?? 1) : 1);
 		} else if (multiTemporal) {
 			for (let i = 0; i < layers.length; i++) {

@@ -109,6 +109,16 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   variant switch clears them. Any variable with a direction pair animates
   (waves, swell, currents); `shape: 'dash'` draws motion-oriented dashes.
   Requires `EXT_color_buffer_float` (else the pass is a no-op).
+- **Advected temporal blend** (`setAdvection`): while one timestep morphs
+  into the next, the field is carried along a wind instead of mixing in
+  place: the previous field is read upwind and the next one downwind of
+  where the air travels between the two, so rain and cloud drift with the
+  flow, and the contour lines with them. The host names the wind variables to
+  try, in order (the flow at the height of the cloud, e.g. the 700 hPa wind
+  for rain); the first one the domain has is read from the same file on the
+  same crop, and a domain with none keeps the plain blend. Steps of up to six
+  hours; plain lattice grids only (a seamless composite and a native ICON
+  grid keep the plain blend).
 - **Contour isolines** (`setContours`): antialiased lines at every multiple
   of a step or at explicit levels (the URL's `intervals` / colour-scale
   breakpoints), with the CPU contour style's modulo classes. They are traced
