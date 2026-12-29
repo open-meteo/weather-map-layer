@@ -16,6 +16,7 @@ import {
 } from './arrows';
 import { rasterizeClipMask } from './clip-mask';
 import { LUT_SIZE, buildColorLut, colorLutKey } from './color-lut';
+import type { GpuContourField } from './contour-field';
 import type { GpuGridUniforms } from './grid-uniforms';
 import { FAN_VERTICES, MESH_TEX_WIDTH } from './latband-mesh';
 import type { LatBandMeshDraw } from './latband-mesh';
@@ -83,6 +84,8 @@ export interface GpuContourDraw extends GpuContourStyle {
 	step: number;
 	/** Explicit levels (at most 48), e.g. the colour-scale breakpoints. */
 	levels: number[];
+	/** The lattice the lines are traced on. */
+	field: GpuContourField;
 	/** Smallest level spacing, for the crowding fade. */
 	minGap: number;
 	opacity: number;
@@ -236,8 +239,10 @@ export interface GpuDrawOptions {
 	clipMask?: GpuClipMask;
 	/** Whole-world x offsets to draw (antimeridian copies). Default [0]. */
 	worldOffsets?: number[];
-	/** Isoline pass over the value field (set opacity 0 for a lines-only draw). */
+	/** Isoline pass over the contour lattice (set opacity 0 for a lines-only draw). */
 	contours?: GpuContourDraw;
+	/** Write the values for the contour lattice instead of colours (contour-field.ts). */
+	field?: boolean;
 }
 
 export const layerSpecOf = (layer: Pick<GpuLayerDraw, 'gridUniforms'>): LayerShaderSpec => ({
@@ -820,6 +825,7 @@ export class WeatherGpuRenderer {
 			interpolation: opts.interpolation,
 			temporal: multiTemporal,
 			contours: opts.contours !== undefined,
+			field: opts.field === true,
 			clipMask: opts.clipMask !== undefined
 		};
 		const projection = opts.projection;
@@ -921,6 +927,14 @@ export class WeatherGpuRenderer {
 			gl.uniform4f(u('u_contourWidth'), ...contours.classWidths);
 			gl.uniform3f(u('u_contourMods'), ...contours.moduli);
 			gl.uniform1f(u('u_contourOpacity'), contours.opacity);
+			bindTexture('u_contourField', contours.field.texture);
+			gl.uniform4f(u('u_contourFieldRect'), ...contours.field.rect);
+			gl.uniform3i(
+				u('u_contourFieldSize'),
+				contours.field.size[0],
+				contours.field.size[1],
+				contours.field.wrap ? 1 : 0
+			);
 		}
 
 		const clip = opts.clipBounds;

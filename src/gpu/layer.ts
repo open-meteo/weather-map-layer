@@ -47,8 +47,9 @@ import type {
 import { buildArrowAnchors, buildArrowInstances } from './arrows';
 import type { ArrowAnchors, ArrowSampler, GpuArrowConfig } from './arrows';
 import { CompositeTarget } from './composite-target';
+import { ContourField } from './contour-field';
 import { loadOmUrl } from './data';
-import { downsampleRegular, downsampleVectorGrid } from './downsample';
+import { downsampleVectorGrid } from './downsample';
 import { computeGridUniforms } from './grid-uniforms';
 import type { GpuGridUniforms } from './grid-uniforms';
 import { LatBandLattice, latbandLattice, latticeStep } from './latband-lattice';
@@ -358,6 +359,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private surface: SurfaceTarget | undefined;
 	/** Offscreen target of a composite drawn layer by layer (native ICON meshes). */
 	private layerwise: CompositeTarget | undefined;
+	private contourField: ContourField | undefined;
 	/** Native ICON grids whose particle lattice this layer repaints for once built. */
 	private latticeWaits = new WeakSet<Promise<LatBandLattice>>();
 	/** Last particle-update timestamp; 0 restarts the step clock. */
@@ -1009,28 +1011,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		this.map?.triggerRepaint();
 	}
 
-	/**
-	 * Longitudinal cell size in degrees — the resolution the isolines can
-	 * trust. Below ~2px per cell the bilinear derivative jitters per pixel and
-	 * the lines speckle, so they fade out with the resolution.
-	 */
-	private static cellSizeDeg(g: GpuGridUniforms): number {
-		if (g.gridKind === 'gaussian') return 360 / (4 * g.gauss[0] + 16);
-		if (g.gridKind === 'projected') return g.dx / 111_000;
-		return g.dx;
-	}
-
-	/** Screen pixels one grid cell spans at the current zoom. */
-	private cellPxOf(gridUniforms: GpuGridUniforms): number {
-		return (
-			(WeatherGpuLayer.cellSizeDeg(gridUniforms) / 360) *
-			512 *
-			Math.pow(2, this.map?.getZoom() ?? 0)
-		);
-	}
-
 	/** The draw-ready contour styling for a frame's levels, if configured. */
-	private contourStyleDraw(intervals: number[], opacity: number): GpuContourDraw | undefined {
+	private contourStyleDraw(
+		intervals: number[],
+		opacity: number
+	): Omit<GpuContourDraw, 'field'> | undefined {
 		const style = this.contours;
 		if (!style || intervals.length === 0 || opacity <= 0) return undefined;
 
@@ -1068,188 +1053,37 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	}
 
 	/**
-	 * Contour pass with a resolution fade: the bilinear derivative only settles
-	 * once a cell spans several pixels, below that isolines crumble into
-	 * speckle. Used where the downsampled pass (regular grids) is unavailable.
+	 * The isolines of what `passes` draw, coarsest first: their values are
+	 * written to the contour lattice of the view (contour-field.ts), which the
+	 * lines are then traced on in the passes themselves. A finer pass takes
+	 * the lattice over wherever it has data, as it does the pixels of the map.
 	 */
-	private contourDrawOf(
+	private contourDraw(
+		gl: WebGL2RenderingContext,
 		intervals: number[],
 		opacity: number,
-		gridUniforms: GpuGridUniforms
+		passes: GpuDrawOptions[]
 	): GpuContourDraw | undefined {
-		const t = Math.min(1, Math.max(0, (this.cellPxOf(gridUniforms) - 3) / 2));
-		const resolutionFade = t * t * (3 - 2 * t);
-		if (resolutionFade <= 0) return undefined;
-		return this.contourStyleDraw(intervals, opacity * resolutionFade);
-	}
-
-	/** Target cell size for the isolines; downsample the field below it. */
-	private static readonly CONTOUR_TARGET_CELL_PX = 4;
-
-	/**
-	 * Contours of a downsampled copy of a regular-grid frame: at low zoom the
-	 * full-resolution field speckles, so the isolines sample a coarser copy
-	 * whose cells stay comfortably above a pixel — smooth world-view isobars
-	 * instead of hiding them. Returns the extra lines-only draw, or undefined
-	 * when the frame should render its contours in the main pass instead.
-	 */
-	private contourDownsampledDraw(
-		frame: PlainFrame,
-		opacity: number,
-		mix: number
-	): { layer: GpuLayerDraw; draw: GpuContourDraw; prevTexture?: WebGLTexture } | undefined {
-		const g = frame.gridUniforms;
-		// Regular and projected grids are both rectangular lattices over their
-		// own axes, so one box downsample covers them; gaussian rows differ in
-		// length and keep the resolution-faded full-res pass instead, like the
-		// native ICON cells (a mesh, no lattice).
-		if (g.gridKind === 'gaussian' || g.gridKind === 'latband') return undefined;
-		const cellPx = this.cellPxOf(g);
-		if (cellPx >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX) return undefined;
-
-		const draw = this.contourStyleDraw(frame.intervals, opacity);
-		if (!draw) return undefined;
-		// The box-averaged field is smooth by construction, so the anti-speckle
-		// crowding fade only tears here: its 3..7px band sits exactly where the
-		// coarse cells put dense isobars, and cell-scale fwidth variation flips
-		// it per pixel. Scale minGap to move the band down to ~1.2..2.8px, where
-		// lines genuinely stop resolving.
-		draw.minGap *= 2.5;
-
-		const factor = Math.min(
-			32,
-			Math.pow(2, Math.ceil(Math.log2(WeatherGpuLayer.CONTOUR_TARGET_CELL_PX / cellPx)))
+		const style = this.contourStyleDraw(intervals, opacity);
+		const map = this.map;
+		if (!style || !map || passes.length === 0) return undefined;
+		const bounds = map.getBounds();
+		this.contourField ??= new ContourField(gl);
+		const field = this.contourField.render(
+			{
+				zoom: map.getZoom(),
+				west: bounds.getWest(),
+				east: bounds.getEast(),
+				south: bounds.getSouth(),
+				north: bounds.getNorth()
+			},
+			(projection, worldOffsets) => {
+				for (const pass of passes) {
+					this.renderer!.draw({ ...pass, projection, worldOffsets, field: true });
+				}
+			}
 		);
-		// Anchor the coarse blocks to the full grid, not the viewport crop, so
-		// the isolines stay put when panning re-crops the data.
-		let skipX = 0;
-		let skipY = 0;
-		if (frame.fullOrigin) {
-			const kx = Math.round((g.originX - frame.fullOrigin[0]) / g.dx);
-			const ky = Math.round((g.originY - frame.fullOrigin[1]) / g.dy);
-			skipX = ((-kx % factor) + factor) % factor;
-			skipY = ((-ky % factor) + factor) % factor;
-		}
-		const ds = downsampleRegular(frame.values, g.nx, g.ny, factor, skipX, skipY);
-		if (!ds) return undefined;
-
-		// The coarse grid lives on the same axes (and projection) as the fine
-		// one: box averaging over factor×factor cells puts the coarse cell
-		// centre half a block further in than the (alignment-shifted) origin.
-		// The quad and wrap flags carry over — the leftover wrap gap folds into
-		// the double-width wrap cell.
-		const renderer = this.renderer!;
-		const gridUniforms: GpuGridUniforms = {
-			...g,
-			nx: ds.nx,
-			ny: ds.ny,
-			originX: g.originX + g.dx * (skipX + (factor - 1) / 2),
-			originY: g.originY + g.dy * (skipY + (factor - 1) / 2),
-			dx: g.dx * factor,
-			dy: g.dy * factor,
-			wrapLastCellDouble: g.lonWrap
-		};
-		const layer: GpuLayerDraw = {
-			gridUniforms,
-			valuesTexture: renderer.getValueTexture(
-				ds.values,
-				gridUniforms.nx,
-				gridUniforms.ny,
-				`${frame.stateKey}#ds${factor}`
-			)
-		};
-
-		// Morph the coarse isolines with the temporal blend, like the raster.
-		let prevTexture: WebGLTexture | undefined;
-		if (mix < 1 && this.previous) {
-			const prevDs = downsampleRegular(this.previous.values, g.nx, g.ny, factor, skipX, skipY);
-			if (prevDs) {
-				prevTexture = renderer.getValueTexture(prevDs.values, gridUniforms.nx, gridUniforms.ny);
-			}
-		}
-		return { layer, draw, prevTexture };
-	}
-
-	/**
-	 * Contour source layers for a seamless composite: every drawn sub-layer
-	 * whose cells span too few screen pixels is replaced by a box-downsampled
-	 * copy on the same axes (per-layer factor, blocks anchored to the full
-	 * grid), the rest reuse the raster textures as they are. The result renders
-	 * as one extra lines-only multi-layer pass, so the isolines cross
-	 * sub-domain edges with the same reveal morph as the raster.
-	 */
-	private seamlessContourLayers(
-		frame: SeamlessFrame,
-		drawLayers: GpuLayerDraw[],
-		drawnData: GpuSeamlessLayerData[],
-		opacity: number,
-		mix: number
-	): { layers: GpuLayerDraw[]; draw: GpuContourDraw } | undefined {
-		const draw = this.contourStyleDraw(frame.intervals, opacity);
-		if (!draw) return undefined;
-		// Same crowding-band shift as contourDownsampledDraw: the box-averaged
-		// field is smooth, so the anti-speckle fade would only tear where the
-		// coarse cells put dense isobars.
-		draw.minGap *= 2.5;
-
-		const renderer = this.renderer!;
-		const layers = drawnData.map((data, i): GpuLayerDraw => {
-			const g = data.gridUniforms;
-			const cellPx = this.cellPxOf(g);
-			// Gaussian rows differ in length; that sub-layer keeps full res (in
-			// practice seamless sub-layers are regular or projected lattices).
-			if (cellPx >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX || g.gridKind === 'gaussian') {
-				return drawLayers[i];
-			}
-			const factor = Math.min(
-				32,
-				Math.pow(2, Math.ceil(Math.log2(WeatherGpuLayer.CONTOUR_TARGET_CELL_PX / cellPx)))
-			);
-			let skipX = 0;
-			let skipY = 0;
-			if (data.fullOrigin) {
-				const kx = Math.round((g.originX - data.fullOrigin[0]) / g.dx);
-				const ky = Math.round((g.originY - data.fullOrigin[1]) / g.dy);
-				skipX = ((-kx % factor) + factor) % factor;
-				skipY = ((-ky % factor) + factor) % factor;
-			}
-			const ds = downsampleRegular(data.values, g.nx, g.ny, factor, skipX, skipY);
-			if (!ds) return drawLayers[i]; // crop too small to coarsen further
-			const gridUniforms: GpuGridUniforms = {
-				...g,
-				nx: ds.nx,
-				ny: ds.ny,
-				originX: g.originX + g.dx * (skipX + (factor - 1) / 2),
-				originY: g.originY + g.dy * (skipY + (factor - 1) / 2),
-				dx: g.dx * factor,
-				dy: g.dy * factor,
-				wrapLastCellDouble: g.lonWrap
-			};
-			// Morph the coarse isolines with the temporal blend, like the raster.
-			let prevTexture: WebGLTexture | undefined;
-			const prev = mix < 1 ? this.seamlessPrevValues(frame, data.domain.value) : undefined;
-			if (prev && prev.nx === g.nx && prev.ny === g.ny) {
-				const prevDs = downsampleRegular(prev.values, g.nx, g.ny, factor, skipX, skipY);
-				if (prevDs) prevTexture = renderer.getValueTexture(prevDs.values, prevDs.nx, prevDs.ny);
-			}
-			return {
-				gridUniforms,
-				valuesTexture: renderer.getValueTexture(
-					ds.values,
-					ds.nx,
-					ds.ny,
-					`${data.stateKey}#ds${factor}`
-				),
-				prevTexture,
-				reveal: drawLayers[i].reveal
-			};
-		});
-		// A layer without a downsampled previous still morphs the rest: blend
-		// from itself (identity), like the raster composite.
-		if (mix < 1) {
-			for (const layer of layers) layer.prevTexture ??= layer.valuesTexture;
-		}
-		return { layers, draw };
+		return field && { ...style, field };
 	}
 
 	onAdd(map: MapLibreMap, gl: WebGLRenderingContext | WebGL2RenderingContext): void {
@@ -1272,6 +1106,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		this.surface = undefined;
 		this.layerwise?.dispose();
 		this.layerwise = undefined;
+		this.contourField?.dispose();
+		this.contourField = undefined;
 		if (this.renderer && this.arrowInstances) {
 			this.renderer.deleteArrowInstances(this.arrowInstances);
 			this.arrowInstances = undefined;
@@ -1397,64 +1233,30 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			}
 		}
 
-		// At full resolution the isolines share the main pass; at low zoom they
-		// come from a downsampled copy of the field in an extra lines-only pass.
-		let contours: GpuContourDraw | undefined;
-		let extraContours: ReturnType<WeatherGpuLayer['contourDownsampledDraw']>;
-		if (this.cellPxOf(frame.gridUniforms) >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX) {
-			contours = this.contourStyleDraw(frame.intervals, opacity);
-		} else {
-			extraContours = this.contourDownsampledDraw(frame, opacity, mix);
-			if (!extraContours) {
-				contours = this.contourDrawOf(frame.intervals, opacity, frame.gridUniforms);
-			}
-		}
-
 		const clipMask = frame.clipping?.polygons ? renderer.getClipMask(frame.clipping) : undefined;
-
-		if (this.drawRaster || contours) {
-			const g = frame.gridUniforms;
-			const mesh = lattice ? undefined : frame.latband;
-			renderer.draw({
-				projection,
-				layers: [
-					{
-						gridUniforms: lattice?.gridUniforms ?? g,
-						valuesTexture: this.rasterTexture(lattice, frame.values, g, frame.stateKey),
-						mesh: mesh && this.latbandMeshDraw(mesh, frame.interpolation)
-					}
-				],
-				interpolation: frame.interpolation,
-				prevTexture,
-				mix,
-				lut: renderer.getLut(frame.colorScale, frame.colorBlend),
-				halfQuantum: frame.halfQuantum,
-				opacity: this.drawRaster ? opacity : 0,
-				clipBounds: frame.clipBounds,
-				clipMask,
-				worldOffsets: mesh ? this.meshWorldOffsets(projection) : this.worldOffsets(projection),
-				contours
-			});
-		}
-
-		if (extraContours) {
-			renderer.draw({
-				projection,
-				layers: [extraContours.layer],
-				// Monotone (C1) sampling: bilinear isolines kink at every coarse
-				// cell and their jumping derivative makes the crowding fade tear.
-				interpolation: 'monotone',
-				prevTexture: extraContours.prevTexture,
-				mix: extraContours.prevTexture ? mix : 1,
-				lut: renderer.getLut(frame.colorScale, frame.colorBlend),
-				halfQuantum: frame.halfQuantum,
-				opacity: 0,
-				clipBounds: frame.clipBounds,
-				clipMask,
-				worldOffsets: this.worldOffsets(projection),
-				contours: extraContours.draw
-			});
-		}
+		const g = frame.gridUniforms;
+		const mesh = lattice ? undefined : frame.latband;
+		const pass: GpuDrawOptions = {
+			projection,
+			layers: [
+				{
+					gridUniforms: lattice?.gridUniforms ?? g,
+					valuesTexture: this.rasterTexture(lattice, frame.values, g, frame.stateKey),
+					mesh: mesh && this.latbandMeshDraw(mesh, frame.interpolation)
+				}
+			],
+			interpolation: frame.interpolation,
+			prevTexture,
+			mix,
+			lut: renderer.getLut(frame.colorScale, frame.colorBlend),
+			halfQuantum: frame.halfQuantum,
+			opacity: this.drawRaster ? opacity : 0,
+			clipBounds: frame.clipBounds,
+			clipMask,
+			worldOffsets: mesh ? this.meshWorldOffsets(projection) : this.worldOffsets(projection)
+		};
+		const contours = this.contourDraw(gl, frame.intervals, opacity, [pass]);
+		if (this.drawRaster || contours) renderer.draw({ ...pass, contours });
 
 		if (!still) {
 			this.drawArrowPass(gl, projection, frame.sampler, mix, opacity, frame);
@@ -1802,28 +1604,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		}
 
 		const clipMask = frame.clipping?.polygons ? renderer.getClipMask(frame.clipping) : undefined;
-		// Isolines: when every drawn sub-layer's cells span enough pixels they
-		// share the main pass; otherwise (the finest layers activate right at
-		// their legibility limit, where the full-res bilinear derivative
-		// speckles) the lines come from per-layer downsampled copies in an
-		// extra lines-only pass — the seamless counterpart of the plain path's
-		// contourDownsampledDraw.
-		let contours: GpuContourDraw | undefined;
-		let extraContours: { layers: GpuLayerDraw[]; draw: GpuContourDraw } | undefined;
 		const layerwise = drawnData.some((data) => data.latband);
 		if (layerwise) {
 			this.drawSeamlessLayerwise(gl, projection, frame, drawLayers, drawnData, opacity, mix);
-		} else if (
-			drawnData.every(
-				(data) => this.cellPxOf(data.gridUniforms) >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX
-			)
-		) {
-			contours = this.contourStyleDraw(frame.intervals, opacity);
 		} else {
-			extraContours = this.seamlessContourLayers(frame, drawLayers, drawnData, opacity, mix);
-		}
-		if (!layerwise && (this.drawRaster || contours)) {
-			renderer.draw({
+			const pass: GpuDrawOptions = {
 				projection,
 				layers: drawLayers,
 				interpolation: frame.interpolation,
@@ -1835,27 +1620,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				opacity: this.drawRaster ? opacity : 0,
 				clipBounds: frame.clipBounds,
 				clipMask,
-				worldOffsets: this.worldOffsets(projection),
-				contours
-			});
-		}
-
-		if (extraContours) {
-			renderer.draw({
-				projection,
-				layers: extraContours.layers,
-				// Monotone (C1) sampling: bilinear isolines kink at every coarse
-				// cell and their jumping derivative makes the crowding fade tear.
-				interpolation: 'monotone',
-				mix,
-				lut: renderer.getLut(frame.colorScale, frame.colorBlend),
-				halfQuantum: computeHalfQuantum(finestScaleFactor),
-				opacity: 0,
-				clipBounds: frame.clipBounds,
-				clipMask,
-				worldOffsets: this.worldOffsets(projection),
-				contours: extraContours.draw
-			});
+				worldOffsets: this.worldOffsets(projection)
+			};
+			const contours = this.contourDraw(gl, frame.intervals, opacity, [pass]);
+			if (this.drawRaster || contours) renderer.draw({ ...pass, contours });
 		}
 
 		if (!still && this.arrows) {
@@ -1908,27 +1676,15 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		const renderer = this.renderer!;
 		const clipMask = frame.clipping?.polygons ? renderer.getClipMask(frame.clipping) : undefined;
 		const lut = renderer.getLut(frame.colorScale, frame.colorBlend);
-		this.layerwise ??= new CompositeTarget(gl);
-		this.layerwise.begin(projection.elevation ? this.surface?.depthTexture : undefined);
-		// The map's framebuffer and blend state come back whatever a draw throws
-		try {
-			for (let i = drawLayers.length - 1; i >= 0; i--) {
-				const layer = drawLayers[i];
-				const data = drawnData[i];
-				const g = data.gridUniforms;
-				const contours =
-					this.cellPxOf(g) >= WeatherGpuLayer.CONTOUR_TARGET_CELL_PX
-						? this.contourStyleDraw(frame.intervals, opacity)
-						: this.contourDrawOf(frame.intervals, opacity, g);
-				// Lines only, and none for this layer: the coarsest then draws
-				// nothing, but a finer one still takes its pixels over, empty, or
-				// the lines of the layer below would show within its data.
-				const coarsest = i === drawLayers.length - 1;
-				if (!this.drawRaster && !contours && coarsest) continue;
-				if (!coarsest) this.layerwise.replaceBy(layer.reveal ?? 1);
-				// a native grid zoomed out draws from its lattice (latbandDrawLattice)
-				const mesh = layer.gridUniforms.gridKind === 'latband' ? data.latband : undefined;
-				renderer.draw({
+		// coarsest first
+		const passes: { pass: GpuDrawOptions; reveal: number }[] = [];
+		for (let i = drawLayers.length - 1; i >= 0; i--) {
+			const layer = drawLayers[i];
+			const data = drawnData[i];
+			// a native grid zoomed out draws from its lattice (latbandDrawLattice)
+			const mesh = layer.gridUniforms.gridKind === 'latband' ? data.latband : undefined;
+			passes.push({
+				pass: {
 					projection,
 					layers: [
 						{
@@ -1945,10 +1701,28 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 					opacity: this.drawRaster ? opacity : 0,
 					clipBounds: frame.clipBounds,
 					clipMask,
-					worldOffsets: mesh ? this.meshWorldOffsets(projection) : this.worldOffsets(projection),
-					contours
-				});
-			}
+					worldOffsets: mesh ? this.meshWorldOffsets(projection) : this.worldOffsets(projection)
+				},
+				reveal: layer.reveal ?? 1
+			});
+		}
+		// Before the target takes the framebuffer over: the lattice has its own
+		const contours = this.contourDraw(
+			gl,
+			frame.intervals,
+			opacity,
+			passes.map(({ pass }) => pass)
+		);
+		// Lines only, and none to draw: nothing at all
+		if (!this.drawRaster && !contours) return;
+		this.layerwise ??= new CompositeTarget(gl);
+		this.layerwise.begin(projection.elevation ? this.surface?.depthTexture : undefined);
+		// The map's framebuffer and blend state come back whatever a draw throws
+		try {
+			passes.forEach(({ pass, reveal }, index) => {
+				if (index > 0) this.layerwise!.replaceBy(reveal);
+				renderer.draw({ ...pass, contours });
+			});
 		} finally {
 			this.layerwise.end();
 		}

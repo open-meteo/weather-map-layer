@@ -169,7 +169,6 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 				x,
 				y,
 				z,
-				tileSize,
 				renderOptions.intervals,
 				clippingOptions
 			);

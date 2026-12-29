@@ -50,12 +50,17 @@ export interface FragmentShaderSpec {
 	 */
 	temporal?: boolean;
 	/**
-	 * Screen-space isolines over the (temporally blended) value field:
-	 * `fwidth`-antialiased lines at every multiple of a step, or at explicit
-	 * levels. They morph with the value blend, follow the globe and have no
-	 * tile seams; labels stay on the CPU contour pipeline.
+	 * Isolines of the contour lattice (contour-field.ts), a smoothed copy of
+	 * the (temporally blended) value field: antialiased lines at every multiple
+	 * of a step, or at explicit levels. They morph with the value blend, follow
+	 * the globe and have no tile seams; labels stay on the CPU contour pipeline.
 	 */
 	contours?: boolean;
+	/**
+	 * Write the composite value (and that there is one) instead of its colour:
+	 * the pass the contour lattice is sampled from (contour-field.ts).
+	 */
+	field?: boolean;
 	/**
 	 * Polygon clipping: an alpha mask texture rasterised from the clip polygons
 	 * in mercator space (see clip-mask.ts), multiplied into the output. The
@@ -66,7 +71,7 @@ export interface FragmentShaderSpec {
 
 export const shaderKey = (spec: FragmentShaderSpec): string =>
 	spec.layers.map((l) => `${l.gridKind}:${l.projectionName ?? ''}`).join('|') +
-	`|${spec.interpolation}${spec.temporal ? '|t' : ''}${spec.contours ? '|ct' : ''}${spec.clipMask ? '|cm' : ''}`;
+	`|${spec.interpolation}${spec.temporal ? '|t' : ''}${spec.contours ? '|ct' : ''}${spec.field ? '|fd' : ''}${spec.clipMask ? '|cm' : ''}`;
 
 /**
  * MapLibre's per-projection shader chunk for custom layers
@@ -1260,8 +1265,11 @@ export const fragmentSource = (spec: FragmentShaderSpec): string => {
 				'\nuniform float u_mix; // 0 = previous, 1 = current'
 			: '';
 
-	// Contour isolines over the composite value: uniforms + the fragment chunk.
-	// The modulo classes mirror the CPU contour style (heavier lines at values
+	// Contour isolines: uniforms + the fragment chunk. The lines are traced on
+	// the contour lattice (contour-field.ts), a smoothed copy of the composite
+	// value, through a cubic B-spline: a field without creases, so a line keeps
+	// its width and its course across the cells of the grid underneath. The
+	// modulo classes mirror the CPU contour style (heavier lines at values
 	// divisible by 10/50/100); crowding fades lines out before they alias.
 	const contourUniforms = spec.contours
 		? `
@@ -1274,16 +1282,63 @@ uniform vec4 u_contourAlpha;        // per class: other, xmod0, xmod1, xmod2
 uniform vec4 u_contourWidth;        // line width in px per class
 uniform vec3 u_contourMods;
 uniform float u_contourOpacity;
+uniform sampler2D u_contourField;   // (value, has data) per lattice node
+// Mercator of node (0, 0), and nodes per mercator unit.
+uniform vec4 u_contourFieldRect;
+// Nodes per axis; z = 1 when the lattice wraps around the world.
+uniform ivec3 u_contourFieldSize;
 
 bool isLevelMultiple(float level, float modulo) {
 	return abs(level - modulo * floor(level / modulo + 0.5)) < 0.01;
+}
+
+// The lattice at a mercator position: (value, its change per node along x and
+// along y, 1 where all sixteen nodes around have data).
+vec4 contourFieldAt(vec2 mercator) {
+	// Any world copy of the position lands on the lattice of the view
+	vec2 p = vec2(mod(mercator.x - u_contourFieldRect.x, 1.0), mercator.y - u_contourFieldRect.y)
+		* u_contourFieldRect.zw;
+	vec2 cell = floor(p);
+	vec2 f = p - cell;
+	vec2 f2 = f * f;
+	vec2 f3 = f2 * f;
+	vec2 weight[4];
+	weight[0] = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+	weight[1] = (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0;
+	weight[2] = (-3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0) / 6.0;
+	weight[3] = f3 / 6.0;
+	vec2 slope[4];
+	slope[0] = -0.5 * (1.0 - f) * (1.0 - f);
+	slope[1] = 1.5 * f2 - 2.0 * f;
+	slope[2] = -1.5 * f2 + f + 0.5;
+	slope[3] = 0.5 * f2;
+	ivec2 first = ivec2(cell) - 1;
+	ivec2 size = u_contourFieldSize.xy;
+	vec4 result = vec4(0.0, 0.0, 0.0, 1.0);
+	for (int j = 0; j < 4; j++) {
+		for (int i = 0; i < 4; i++) {
+			ivec2 node = first + ivec2(i, j);
+			if (u_contourFieldSize.z == 1) node.x = (node.x % size.x + size.x) % size.x;
+			if (node.x < 0 || node.y < 0 || node.x >= size.x || node.y >= size.y) {
+				result.w = 0.0;
+				continue;
+			}
+			vec2 texel = texelFetch(u_contourField, node, 0).rg;
+			if (texel.g < 0.5) result.w = 0.0;
+			result.x += weight[i].x * weight[j].y * texel.r;
+			result.y += slope[i].x * weight[j].y * texel.r;
+			result.z += weight[i].x * slope[j].y * texel.r;
+		}
+	}
+	return result;
 }`
 		: '';
 
 	const contourApply = spec.contours
 		? `
-	if (u_contourOpacity > 0.0) {
-		float cv = value + u_halfQuantum;
+	vec4 contourField = contourFieldAt(v_mercator);
+	if (u_contourOpacity > 0.0 && contourField.w > 0.0) {
+		float cv = contourField.x;
 		float level;
 		float dist;
 		if (u_contourCount > 0) {
@@ -1307,12 +1362,17 @@ bool isLevelMultiple(float level, float modulo) {
 		} else if (isLevelMultiple(level, u_contourMods.x)) {
 			lineAlpha = u_contourAlpha.y; widthPx = u_contourWidth.y;
 		}
-		float vw = max(contourVW, 1.0e-12);
-		float coverage = clamp(widthPx * 0.5 + 0.75 - dist / vw, 0.0, 1.0);
-		// Fade out as neighbouring lines crowd below ~7px apart (this also
-		// suppresses the huge derivatives at missing-data edges, and rough
-		// fields — e.g. orographic noise — where per-pixel gradients flicker).
-		coverage *= smoothstep(3.0, 7.0, u_contourMinGap / vw);
+		// The change of the value per screen pixel, from the slope of the
+		// lattice: its true length, so a line is as wide running diagonally as
+		// along an axis of the screen.
+		vec2 perMercator = contourField.yz * u_contourFieldRect.zw;
+		float vw = length(vec2(dot(perMercator, dFdx(v_mercator)), dot(perMercator, dFdy(v_mercator))));
+		float coverage = clamp(widthPx * 0.5 + 0.75 - dist / max(vw, 1.0e-12), 0.0, 1.0);
+		// Fade out as neighbouring lines crowd below ~4px apart (the limb of
+		// the globe, a steep front zoomed out).
+		coverage *= smoothstep(2.0, 4.0, u_contourMinGap / max(vw, 1.0e-12));
+		// A field resting on a level has no line to draw, it would fill the area
+		coverage *= step(u_contourMinGap * 5.0e-5, vw);
 		float lineA = coverage * lineAlpha * u_contourOpacity;
 		fragColor = vec4(
 			u_contourColor * lineA + fragColor.rgb * (1.0 - lineA),
@@ -1382,10 +1442,18 @@ void main() {
 ${clipMaskCheck}
 	float value = ${currentValue};
 ${temporal}
-${spec.contours ? '	// Sampled before the divergent return below, so quad derivatives are valid\n	float contourVW = fwidth(value);' : ''}
 	// Left untouched rather than cleared: in a composite drawn layer by layer
 	// (CompositeTarget) the coarser layer below shows where this one has no data.
 	if (isMissing(value)) discard;
+${
+	spec.field
+		? `
+	// With the threshold offset of the colours, so the lines run along the
+	// edges of the colour bands.
+	fragColor = vec4(value + u_halfQuantum, 1.0, 0.0, 1.0);
+	return;`
+		: ''
+}
 
 	float t = clamp((value + u_halfQuantum - u_lutRange.x) * u_lutRange.y, 0.0, 1.0);
 	vec4 color = texture(u_lut, vec2(u_lutRange.z + t * u_lutRange.w, 0.5));

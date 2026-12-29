@@ -109,13 +109,18 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   variant switch clears them. Any variable with a direction pair animates
   (waves, swell, currents); `shape: 'dash'` draws motion-oriented dashes.
   Requires `EXT_color_buffer_float` (else the pass is a no-op).
-- **Contour isolines** (`setContours`): `fwidth`-antialiased screen-space
-  lines over the composite value in the same fragment pass, at every multiple
+- **Contour isolines** (`setContours`): antialiased lines at every multiple
   of a step or at explicit levels (the URL's `intervals` / colour-scale
-  breakpoints), with the CPU contour style's modulo classes. They morph with
-  the temporal blend and follow the globe. Where the grid cells drop below a
-  few pixels the lines come from a box-downsampled copy of the field in an
-  extra lines-only pass (smooth world-view isobars instead of speckle).
+  breakpoints), with the CPU contour style's modulo classes. They are traced
+  on the contour lattice (contour-field.ts), not on the grid: the composite
+  value is written to a lattice fixed in the world, 4 px a cell at the tile
+  zoom of the view, sampled twice as fine and smoothed, and the raster pass
+  draws the lines of a cubic B-spline through it. The lines are therefore as
+  smooth over the whole world as close up, on every grid and across the
+  layers of a composite, and they morph with the temporal blend and follow
+  the globe and the terrain. The lattice and the smoothing are those of the
+  CPU contour tiles (utils/contours.ts), so the lines run under the labels of
+  those tiles. Requires `EXT_color_buffer_float` (else no lines are drawn).
 - **Clipping**: rectangular bounds, and polygons through an in-shader mask
   (clip-mask.ts); `setClipping` restyles live without reloading data.
 - **Globe projection**: every pass compiles its vertex stage around
@@ -163,5 +168,4 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   frees the shared renderer); the host re-adds them after
   `webglcontextrestored`.
 - Native ICON grids have no advected blend (it samples the field at
-  arbitrary points, which the mesh draw cannot), and their contours fade out
-  below a few pixels per cell (no downsampled pass, like the gaussian grid).
+  arbitrary points, which the mesh draw cannot).

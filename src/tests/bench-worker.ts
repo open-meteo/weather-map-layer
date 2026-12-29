@@ -66,16 +66,7 @@ const renderVector = (job: BenchRenderJob): void => {
 	if (job.mode === 'contours') {
 		const sampleValue = (lat: number, lon: number) =>
 			grid.getInterpolatedValue(job.values, lat, lon, job.method);
-		generateContours(
-			pbf,
-			sampleValue,
-			job.x,
-			job.y,
-			job.z,
-			job.tileSize,
-			job.intervals ?? [],
-			undefined
-		);
+		generateContours(pbf, sampleValue, job.x, job.y, job.z, job.intervals ?? [], undefined);
 	} else {
 		// Same sampler shape as src/worker.ts: magnitude with the selected
 		// method, direction linear.

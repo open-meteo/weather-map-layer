@@ -137,13 +137,168 @@ const isAscending = (arr: number[]): boolean => {
 	return true;
 };
 
+/**
+ * Cells per tile side of the lattice the isolines are traced on: 4 px of a
+ * 512 px tile. The lattice follows the tile, not the size of the raster, so
+ * the lines are generalised by what a screen pixel covers at the tile's zoom.
+ * The GPU layer traces its lines on the same lattice (gpu/contour-field.ts),
+ * which is what puts them under the labels of these tiles.
+ */
+export const CONTOUR_CELLS = 128;
+/** Field samples per lattice cell side, averaged by the smoothing below. */
+export const CONTOUR_SUPERSAMPLE = 2;
+/** Passes of the 1-4-6-4-1 kernel over the samples. */
+export const CONTOUR_SMOOTH_PASSES = 2;
+/**
+ * Lattice cells traced beyond each tile edge. A line is rounded from its
+ * neighbouring vertices, so both tiles sharing an edge need the same vertices
+ * a few cells either side of it to draw the same curve there.
+ */
+const BUFFER = 3;
+/** Corner-cutting passes that round the traced polylines. */
+const ROUNDING_PASSES = 2;
+/** A closed ring no larger than this many lattice cells is noise, not a feature. */
+const SPECK_CELLS = 2;
+
+/** One pass of the 1-4-6-4-1 kernel along both axes of a square array, in place. */
+const smooth = (values: Float64Array, size: number, scratch: Float64Array): void => {
+	const last = size - 1;
+	for (let r = 0; r < size; r++) {
+		const row = r * size;
+		for (let c = 0; c < size; c++) {
+			scratch[row + c] =
+				(values[row + Math.max(c - 2, 0)] +
+					4 * values[row + Math.max(c - 1, 0)] +
+					6 * values[row + c] +
+					4 * values[row + Math.min(c + 1, last)] +
+					values[row + Math.min(c + 2, last)]) /
+				16;
+		}
+	}
+	for (let r = 0; r < size; r++) {
+		const up2 = Math.max(r - 2, 0) * size;
+		const up1 = Math.max(r - 1, 0) * size;
+		const down1 = Math.min(r + 1, last) * size;
+		const down2 = Math.min(r + 2, last) * size;
+		const row = r * size;
+		for (let c = 0; c < size; c++) {
+			values[row + c] =
+				(scratch[up2 + c] +
+					4 * scratch[up1 + c] +
+					6 * scratch[row + c] +
+					4 * scratch[down1 + c] +
+					scratch[down2 + c]) /
+				16;
+		}
+	}
+};
+
+/**
+ * The field on the contour lattice of a tile: sampled `CONTOUR_SUPERSAMPLE` times
+ * finer than the lattice and smoothed, so a lattice value stands for the
+ * field around its node rather than for the one point it sits on. Without
+ * this a tile of the whole world traces every grid cell of rough terrain as
+ * a ring of its own. Sample positions are fixed in the world, so neighbouring
+ * tiles agree on the nodes they share.
+ *
+ * Returns the values of the nodes -BUFFER..CONTOUR_CELLS+BUFFER per axis, row
+ * by row from the north, with their longitudes and latitudes.
+ */
+const contourLattice = (
+	sampleValue: ValueSampler,
+	x: number,
+	y: number,
+	z: number,
+	valueOffset: number
+): { values: Float64Array; lons: Float64Array; lats: Float64Array; size: number } => {
+	// Each pass reaches two samples further, which is how far the clamped
+	// array edge bleeds inwards: the halo keeps that out of the nodes.
+	const halo = 2 * CONTOUR_SMOOTH_PASSES;
+	const first = -BUFFER * CONTOUR_SUPERSAMPLE - halo;
+	const fineSize = (CONTOUR_CELLS + 2 * BUFFER) * CONTOUR_SUPERSAMPLE + 2 * halo + 1;
+	const perTile = CONTOUR_CELLS * CONTOUR_SUPERSAMPLE;
+
+	const fineLons = new Float64Array(fineSize);
+	const fineLats = new Float64Array(fineSize);
+	for (let k = 0; k < fineSize; k++) {
+		// Past the antimeridian the samples come from the other side of the world
+		const lon = tile2lon(x + (first + k) / perTile, z);
+		fineLons[k] = lon < -180 ? lon + 360 : lon >= 180 ? lon - 360 : lon;
+		fineLats[k] = tile2lat(y + (first + k) / perTile, z);
+	}
+
+	// Missing samples carry no weight; smoothing sums and weights alike keeps
+	// them out of the average instead of pulling it to zero.
+	const sums = new Float64Array(fineSize * fineSize);
+	const weights = new Float64Array(fineSize * fineSize);
+	for (let r = 0; r < fineSize; r++) {
+		const lat = fineLats[r];
+		const row = r * fineSize;
+		for (let c = 0; c < fineSize; c++) {
+			const value = sampleValue(lat, fineLons[c]) + valueOffset;
+			if (!isNaN(value)) {
+				sums[row + c] = value;
+				weights[row + c] = 1;
+			}
+		}
+	}
+	const scratch = new Float64Array(fineSize * fineSize);
+	for (let pass = 0; pass < CONTOUR_SMOOTH_PASSES; pass++) {
+		smooth(sums, fineSize, scratch);
+		smooth(weights, fineSize, scratch);
+	}
+
+	const size = CONTOUR_CELLS + 2 * BUFFER + 1;
+	const values = new Float64Array(size * size);
+	const lons = new Float64Array(size);
+	const lats = new Float64Array(size);
+	for (let r = 0; r < size; r++) {
+		const fineRow = (halo + r * CONTOUR_SUPERSAMPLE) * fineSize;
+		lons[r] = tile2lon(x + (r - BUFFER) / CONTOUR_CELLS, z);
+		lats[r] = tile2lat(y + (r - BUFFER) / CONTOUR_CELLS, z);
+		for (let c = 0; c < size; c++) {
+			const k = fineRow + halo + c * CONTOUR_SUPERSAMPLE;
+			// Mostly missing surroundings: the data ends here, and so do the lines
+			values[r * size + c] = weights[k] > 0.5 ? sums[k] / weights[k] : NaN;
+		}
+	}
+	return { values, lons, lats, size };
+};
+
+/**
+ * Round a traced polyline by cutting its corners (Chaikin). An open line
+ * keeps its two ends; a ring, whose last point repeats its first, stays closed.
+ */
+const roundLine = (line: number[]): number[] => {
+	const closed =
+		line.length >= 8 && line[0] === line[line.length - 2] && line[1] === line[line.length - 1];
+	let points = line;
+	for (let pass = 0; pass < ROUNDING_PASSES; pass++) {
+		const count = points.length / 2;
+		if (count < 3) break;
+		const out: number[] = [];
+		if (!closed) out.push(points[0], points[1]);
+		for (let k = 0; k < count - 1; k++) {
+			const ax = points[2 * k];
+			const ay = points[2 * k + 1];
+			const bx = points[2 * k + 2];
+			const by = points[2 * k + 3];
+			out.push(0.75 * ax + 0.25 * bx, 0.75 * ay + 0.25 * by);
+			out.push(0.25 * ax + 0.75 * bx, 0.25 * ay + 0.75 * by);
+		}
+		if (closed) out.push(out[0], out[1]);
+		else out.push(points[points.length - 2], points[points.length - 1]);
+		points = out;
+	}
+	return points;
+};
+
 export const generateContours = (
 	pbf: PbfWriter,
 	sampleValue: ValueSampler,
 	x: number,
 	y: number,
 	z: number,
-	tileSize: number,
 	intervals: number[],
 	clippingOptions: ResolvedClippingOptions | undefined,
 	// Added to every sample so contour crossings fall off the quantization grid,
@@ -155,10 +310,8 @@ export const generateContours = (
 	const features = [];
 	let cursor: [number, number] = [0, 0];
 
-	const buffer = 1;
-
-	const width = tileSize;
-	const height = tileSize;
+	const width = CONTOUR_CELLS;
+	const height = CONTOUR_CELLS;
 
 	const multiplier = extent / width;
 	let i: number, j: number;
@@ -192,8 +345,10 @@ export const generateContours = (
 			if (!fragmentByEnd) fragmentByEndByLevel.set(threshold, (fragmentByEnd = new Map()));
 			const start = segment[0];
 			const end = segment[1];
-			const startIndex = index(width + buffer, j, i, start);
-			const endIndex = index(width + buffer, j, i, end);
+			// Shifted by the buffer, so the cells left of and above the tile
+			// keep their edges apart from those of the row before
+			const startIndex = index(width + 2 * BUFFER, j + BUFFER, i + BUFFER, start);
+			const endIndex = index(width + 2 * BUFFER, j + BUFFER, i + BUFFER, end);
 			let f, g;
 
 			if ((f = fragmentByEnd.get(startIndex))) {
@@ -236,49 +391,26 @@ export const generateContours = (
 		}
 	};
 
-	// Cells run j = -buffer..width+buffer-1, so samples are needed at the lat/lon
-	// lines jStart-1..jEnd-1 and iStart-1..iEnd-1. Adjacent cell rows share a lat
-	// line, so each line is sampled once into a row buffer and reused by the row
-	// below (halves the sampling work — the dominant cost of contour generation).
-	const jStart = 0 - buffer;
-	const jEnd = width + buffer;
-	const iStart = 1 - buffer;
-	const iEnd = height + buffer;
+	const lattice = contourLattice(sampleValue, x, y, z, valueOffset);
 
-	const numCols = jEnd - jStart + 1;
-	const lons = new Float64Array(numCols);
-	for (let c = 0; c < numCols; c++) {
-		lons[c] = tile2lon(x + (jStart - 1 + c) / width, z);
-	}
+	// Cell (j, i) lies between the lattice nodes j-1..j and i-1..i, in cells
+	// from the tile's north-west corner.
+	for (i = 1 - BUFFER; i <= height + BUFFER; i++) {
+		const north = (i - 1 + BUFFER) * lattice.size;
+		const south = (i + BUFFER) * lattice.size;
 
-	const sampleRow = (lat: number, out: Float64Array): void => {
-		for (let c = 0; c < numCols; c++) {
-			out[c] = sampleValue(lat, lons[c]) + valueOffset;
-		}
-	};
-
-	// North = lat line above the cell row (index i-1), south = line below (index i).
-	let rowNorth = new Float64Array(numCols);
-	let rowSouth = new Float64Array(numCols);
-	sampleRow(tile2lat(y + (iStart - 1) / height, z), rowNorth);
-
-	for (i = iStart; i < iEnd; i++) {
-		const latSouth = tile2lat(y + i / height, z);
-		const latNorth = tile2lat(y + (i - 1) / height, z);
-		sampleRow(latSouth, rowSouth);
-
-		for (j = jStart; j < jEnd; j++) {
-			const c = j - (jStart - 1); // right column of this cell; c-1 = left
-			const tld = rowNorth[c - 1];
-			const trd = rowNorth[c];
-			const bld = rowSouth[c - 1];
-			const brd = rowSouth[c];
+		for (j = 1 - BUFFER; j <= width + BUFFER; j++) {
+			const c = j + BUFFER; // right column of this cell; c-1 = left
+			const tld = lattice.values[north + c - 1];
+			const trd = lattice.values[north + c];
+			const bld = lattice.values[south + c - 1];
+			const brd = lattice.values[south + c];
 
 			if (isNaN(tld) || isNaN(trd) || isNaN(brd) || isNaN(bld)) {
 				continue;
 			}
 
-			if (isInsideClip && !isInsideClip(lons[c], latNorth)) {
+			if (isInsideClip && !isInsideClip(lattice.lons[c], lattice.lats[i - 1 + BUFFER])) {
 				continue;
 			}
 
@@ -306,11 +438,26 @@ export const generateContours = (
 				}
 			}
 		}
+	}
 
-		// The south line of this row is the north line of the next.
-		const swap = rowNorth;
-		rowNorth = rowSouth;
-		rowSouth = swap;
+	// A ring closes on itself within the tile; one this small is a single
+	// bump of the field crossing a level, which reads as a speck on the map.
+	const speck = SPECK_CELLS * multiplier;
+	for (const rings of Object.values(segments)) {
+		for (let k = rings.length - 1; k >= 0; k--) {
+			const ring = rings[k];
+			let minX = Infinity;
+			let maxX = -Infinity;
+			let minY = Infinity;
+			let maxY = -Infinity;
+			for (let n = 0; n < ring.length; n += 2) {
+				minX = Math.min(minX, ring[n]);
+				maxX = Math.max(maxX, ring[n]);
+				minY = Math.min(minY, ring[n + 1]);
+				maxY = Math.max(maxY, ring[n + 1]);
+			}
+			if (maxX - minX <= speck && maxY - minY <= speck) rings.splice(k, 1);
+		}
 	}
 
 	for (const [level, fragmentByStart] of fragmentByStartByLevel.entries()) {
@@ -328,19 +475,20 @@ export const generateContours = (
 	const levels = segments;
 
 	for (const [level, segments] of Object.entries(levels)) {
-		for (const line of segments) {
+		for (const traced of segments) {
+			const line = roundLine(traced);
 			const geom: number[] = [];
 			// move to first point in segments
 			let xt1, yt1;
 			geom.push(command(1, 1)); // MoveTo
-			const [xt0, yt0] = [line[0], line[1]];
+			const [xt0, yt0] = [Math.round(line[0]), Math.round(line[1])];
 			geom.push(zigzag(xt0));
 			geom.push(zigzag(yt0));
 			cursor = [xt0, yt0];
 
 			for (let i = 2; i < line.length; i = i + 2) {
-				xt1 = line[i];
-				yt1 = line[i + 1];
+				xt1 = Math.round(line[i]);
+				yt1 = Math.round(line[i + 1]);
 
 				geom.push(command(2, 1)); // LineTo
 				geom.push(zigzag(xt1 - cursor[0]));

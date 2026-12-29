@@ -65,6 +65,15 @@ const shaderPrograms = (): ShaderProgram[] => {
 				}
 			}
 		}
+		// the values of the contour lattice, per grid and for a composite
+		for (const layers of [...LAYERS.map((layer) => [layer]), SEAMLESS]) {
+			const spec = { layers, interpolation, field: true };
+			programs.push({
+				label: `raster ${shaderKey(spec)}`,
+				vertex: rasterVertex,
+				fragment: fragmentSource(spec)
+			});
+		}
 		for (const temporal of [false, true]) {
 			const spec = { layers: SEAMLESS, interpolation, temporal, contours: true, clipMask: true };
 			programs.push({
@@ -113,6 +122,18 @@ const shaderPrograms = (): ShaderProgram[] => {
 				});
 			}
 		}
+	}
+	{
+		const spec = {
+			layers: [{ gridKind: 'latband' as const }],
+			interpolation: 'linear' as const,
+			field: true
+		};
+		programs.push({
+			label: `mesh ${shaderKey(spec)}`,
+			vertex: latbandVertexSource(SHADER_DATA, false, false),
+			fragment: fragmentSource(spec)
+		});
 	}
 	programs.push({
 		label: 'raster on terrain',
