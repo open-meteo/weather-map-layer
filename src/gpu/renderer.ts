@@ -121,6 +121,30 @@ interface GpuClipMask {
  * A cached R32F value texture, keyed by its source array's identity. Holds no
  * reference to the array, so the cache never keeps one alive.
  */
+/**
+ * `count` values of `values` from `start` on into `target`, with the missing
+ * value sentinel in place of every non-finite one and of what lies past the
+ * end of the array. `bits` is `target` seen as integers. The values go over
+ * in one block copy and the non-finite ones are then found by their bit
+ * pattern (all exponent bits set), which takes a third of the time of
+ * testing and storing value by value: on a field of several million values
+ * that pass was the largest single cost of loading a time step.
+ */
+export const copyForUpload = (
+	values: Float32Array,
+	start: number,
+	count: number,
+	target: Float32Array,
+	bits: Uint32Array
+): void => {
+	const present = Math.max(0, Math.min(count, values.length - start));
+	if (present > 0) target.set(values.subarray(start, start + present));
+	for (let i = 0; i < present; i++) {
+		if ((bits[i] & 0x7f800000) === 0x7f800000) target[i] = MISSING_SENTINEL;
+	}
+	if (present < count) target.fill(MISSING_SENTINEL, present, count);
+};
+
 interface ValueTextureEntry {
 	texture: WebGLTexture;
 	nx: number;
@@ -482,6 +506,7 @@ export class WeatherGpuRenderer {
 	/** Reused sanitize scratch: one allocation instead of one per upload — the
 	 *  multi-MB churn showed up as GC pauses on mobile data loads. */
 	private warmScratch = new Float32Array(0);
+	private warmScratchBits = new Uint32Array(0);
 
 	/**
 	 * Upload (or reuse) the value texture like getValueTexture, but stream
@@ -563,16 +588,14 @@ export class WeatherGpuRenderer {
 		const rowsPerChunk = Math.max(1, Math.floor(WeatherGpuRenderer.WARM_CHUNK_TEXELS / width));
 		if (this.warmScratch.length < rowsPerChunk * width) {
 			this.warmScratch = new Float32Array(rowsPerChunk * width);
+			this.warmScratchBits = new Uint32Array(this.warmScratch.buffer);
 		}
 		const scratch = this.warmScratch;
 		const row = entry.uploadedRows;
 		const rows = Math.min(rowsPerChunk, entry.height - row);
 		const start = row * width;
 		const count = rows * width;
-		for (let i = 0; i < count; i++) {
-			const v = values[start + i];
-			scratch[i] = Number.isFinite(v) ? v : MISSING_SENTINEL;
-		}
+		copyForUpload(values, start, count, scratch, this.warmScratchBits);
 		gl.bindTexture(gl.TEXTURE_2D, entry.texture);
 		gl.texSubImage2D(
 			gl.TEXTURE_2D,
