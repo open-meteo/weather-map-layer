@@ -462,6 +462,57 @@ describe('interpolation methods', () => {
 		// Halfway across the final cell wraps toward column 0: mean of 1439 and 0.
 		expect(grid.getInterpolatedValue(values, -0.5, 179.875, 'linear')).toBeCloseTo(1439 / 2, 5);
 	});
+
+	test('global grid starting east of -180 wraps west of its first column', () => {
+		// Half a step east of -180 like meteofrance_wave and kma_gdps: columns at
+		// -175, -165, ... 175, so -180 lies halfway between the last and the first
+		const nx = 36;
+		const grid = new RegularGrid({
+			type: 'regular',
+			nx,
+			ny: 3,
+			lonMin: -175,
+			latMin: 0,
+			dx: 10,
+			dy: 10
+		});
+		// value == 100 * row + column
+		const values = Float32Array.from({ length: nx * 3 }, (_, i) => {
+			return 100 * Math.floor(i / nx) + (i % nx);
+		});
+		for (const method of ['linear', 'nearest', 'cubic', 'monotone'] as const) {
+			for (const lat of [0, 10]) {
+				expect(grid.getInterpolatedValue(values, lat, -178, method)).toBe(
+					grid.getInterpolatedValue(values, lat, 182, method)
+				);
+			}
+		}
+		// Row 1, between column 35 (weight 0.3) and column 0 (weight 0.7)
+		expect(grid.getInterpolatedValue(values, 10, -178, 'linear')).toBeCloseTo(110.5, 5);
+		expect(grid.getInterpolatedValue(values, 10, -178, 'nearest')).toBe(100);
+		expect(grid.getInterpolatedValue(values, 10, -180 + 1e-3, 'nearest')).toBe(100);
+	});
+
+	test('nodes return their own value on a grid step that is not a binary fraction', () => {
+		// cmc_gem_gdps_15km longitudes
+		const nx = 2400;
+		const dx = 0.15;
+		const grid = new RegularGrid({
+			type: 'regular',
+			nx,
+			ny: 2,
+			lonMin: -180,
+			latMin: 0,
+			dx,
+			dy: dx
+		});
+		const values = Float32Array.from({ length: nx * 2 }, (_, i) => i % nx);
+		for (let i = 0; i < nx; i++) {
+			const lon = -180 + dx * i;
+			expect(grid.getInterpolatedValue(values, 0, lon, 'nearest')).toBe(i);
+			expect(grid.getInterpolatedValue(values, 0, lon, 'linear')).toBeCloseTo(i, 4);
+		}
+	});
 });
 
 describe('ProjectionGrid', () => {
@@ -700,6 +751,26 @@ describe('getCellPolygon', () => {
 			[-175, 5],
 			[-185, 5],
 			[-185, -5]
+		]);
+	});
+
+	test('regular grid: global grid starting east of -180', () => {
+		const grid = new RegularGrid({
+			type: 'regular',
+			nx: 36,
+			ny: 18,
+			lonMin: -175,
+			latMin: -85,
+			dx: 10,
+			dy: 10
+		});
+		const values = indexValues(36 * 18);
+		expect(expectNearestCell(grid, values, 1, -178)).toEqual([
+			[-180, 0],
+			[-170, 0],
+			[-170, 10],
+			[-180, 10],
+			[-180, 0]
 		]);
 	});
 

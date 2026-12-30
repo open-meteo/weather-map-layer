@@ -82,6 +82,26 @@ describe('getColorScale', () => {
 		expect(getColor(runoff, 10, false)).not.toEqual(getColor(runoff, 0.1, false));
 	});
 
+	test.each([false, true])(
+		'wind waves use finer period steps in seconds (dark mode: %s)',
+		(darkMode) => {
+			const period = getColorScale('wind_wave_period', darkMode);
+			const breakpoints = [0, 1, 2, 3, 4, 5, 6, 7, 9, 12];
+			expect(period.unit).toBe('s');
+			expect(period).toEqual({ ...getColorScale('swell_period', darkMode), breakpoints });
+			expect(period.colors).toHaveLength(breakpoints.length);
+			expect(getColorScale('wind_wave_peak_period', darkMode)).toEqual(period);
+			expect(getColor(period, 1, false)).not.toEqual(getColor(period, 2, false));
+			expect(getColor(period, 15, false)).toEqual(getColor(period, 12, false));
+		}
+	);
+
+	test('peak swell keeps the wave period scale in seconds', () => {
+		const peak = getColorScale('swell_wave_peak_period', false);
+		expect(peak.unit).toBe('s');
+		expect(peak).toEqual(getColorScale('wave_period', false));
+	});
+
 	test('visibility resolves to its own metre scale', () => {
 		const scale = getColorScale('visibility', false);
 		expect(scale.unit).toBe('m');

@@ -182,16 +182,14 @@ function needsVariants(definition: ColorScaleDefinition): boolean {
 const colorScaleDefinitions: Record<string, ColorScaleDefinition> = {
 	air_quality: {
 		unit: 'µg/m³',
-		breakpoints: [0, 1, 2, 3, 4, 5, 6],
+		breakpoints: [0, 1, 2, 3, 4, 5],
 		colorSegments: [
-			{ range: [0, 1], colors: ['#50f0e6', '#50f0e6'] },
-			{ range: [1, 2], colors: ['#50f0e6', '#50ccaa'] },
-			{ range: [2, 3], colors: ['#50ccaa', '#f0e641'] },
-			{ range: [3, 4], colors: ['#f0e641', '#ff5050'] },
-			{ range: [4, 5], colors: ['#ff5050', '#960032'] },
-			{ range: [5, 6], colors: ['#960032', '#7d2181'] }
+			{ range: [0, 1], colors: ['#50f0e6', '#50ccaa'] },
+			{ range: [1, 2], colors: ['#50ccaa', '#f0e641'] },
+			{ range: [2, 3], colors: ['#f0e641', '#ff5050'] },
+			{ range: [3, 4], colors: ['#ff5050', '#960032'] },
+			{ range: [4, 5], colors: ['#960032', '#7d2181'] }
 		]
-		//opacitySegments: [{ range: [0, 0.8], opacity: [0, 1], easing: 'linear' }]
 	},
 	albedo: {
 		unit: '%',

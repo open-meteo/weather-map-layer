@@ -139,6 +139,12 @@ const freezingLevelHeightScale = transformScale(
 	'm'
 );
 
+// Wind waves have shorter periods than swell. Keep the 7 s and 9 s bands and add detail below them.
+const windWavePeriodScale: BreakpointColorScale = {
+	...(COLOR_SCALES['swell_period'] as BreakpointColorScale),
+	breakpoints: [0, 1, 2, 3, 4, 5, 6, 7, 9, 12]
+};
+
 export const COLOR_SCALES_WITH_ALIASES: ColorScales = {
 	...COLOR_SCALES,
 	boundary_layer_height: transformScale(
@@ -158,23 +164,23 @@ export const COLOR_SCALES_WITH_ALIASES: ColorScales = {
 	},
 	pm2_5: {
 		...(COLOR_SCALES['air_quality'] as BreakpointColorScale),
-		breakpoints: [0, 5, 15, 50, 90, 140, 280]
+		breakpoints: [0, 5, 15, 50, 90, 140]
 	},
 	pm10: {
 		...(COLOR_SCALES['air_quality'] as BreakpointColorScale),
-		breakpoints: [0, 15, 45, 120, 195, 270, 540]
+		breakpoints: [0, 15, 45, 120, 195, 270]
 	},
 	nitrogen_dioxide: {
 		...(COLOR_SCALES['air_quality'] as BreakpointColorScale),
-		breakpoints: [0, 10, 25, 60, 100, 150, 300]
+		breakpoints: [0, 10, 25, 60, 100, 150]
 	},
 	ozone: {
 		...(COLOR_SCALES['air_quality'] as BreakpointColorScale),
-		breakpoints: [0, 60, 100, 120, 160, 180, 360]
+		breakpoints: [0, 60, 100, 120, 160, 180]
 	},
 	sulphur_dioxide: {
 		...(COLOR_SCALES['air_quality'] as BreakpointColorScale),
-		breakpoints: [0, 20, 40, 125, 190, 275, 550]
+		breakpoints: [0, 20, 40, 125, 190, 275]
 	},
 	sea_surface_temperature: COLOR_SCALES['temperature'],
 	sensible_heat_flux: {
@@ -201,6 +207,9 @@ export const COLOR_SCALES_WITH_ALIASES: ColorScales = {
 	tertiary_swell_wave_height: COLOR_SCALES['swell'],
 	wave_peak_period: COLOR_SCALES['swell_period'],
 	wave_period: COLOR_SCALES['swell_period'],
+	wind_wave_peak_period: windWavePeriodScale,
+	wind_wave_period: windWavePeriodScale,
+	swell_wave_peak_period: COLOR_SCALES['swell_period'],
 	swell_wave_period: COLOR_SCALES['swell_period'],
 	secondary_swell_wave_period: COLOR_SCALES['swell_period'],
 	tertiary_swell_wave_period: COLOR_SCALES['swell_period']

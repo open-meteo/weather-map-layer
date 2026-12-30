@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.1](https://github.com/open-meteo/weather-map-layer/compare/v0.4.0...v0.4.1) (2026-12-29)
+
+
+### Features
+
+* Color scale for 5 air quality variables: ([#436](https://github.com/open-meteo/weather-map-layer/issues/436)) ([1f09a40](https://github.com/open-meteo/weather-map-layer/commit/1f09a4055173a63e9f95be7729fe5a6703f91ef1))
+* trace contour lines on a smoothed lattice, on the GPU and in the tiles ([#438](https://github.com/open-meteo/weather-map-layer/issues/438)) ([cd39b43](https://github.com/open-meteo/weather-map-layer/commit/cd39b433d865ddbf634f0473bc9a0efd0d493af0))
+
 ## [0.4.0](https://github.com/open-meteo/weather-map-layer/compare/v0.3.5...v0.4.0) (2026-12-25)
 
 
