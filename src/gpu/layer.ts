@@ -47,6 +47,7 @@ import type {
 
 import { buildArrowAnchors, buildArrowInstances } from './arrows';
 import type { ArrowAnchors, ArrowSampler, GpuArrowConfig } from './arrows';
+import { BlendClock } from './blend-clock';
 import { CompositeTarget } from './composite-target';
 import { ContourField } from './contour-field';
 import { loadOmUrl } from './data';
@@ -329,7 +330,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private advectVariables: string[] = [];
 	/** `domain|variable` of the winds a domain turned out not to have. */
 	private advectUnavailable = new Set<string>();
-	private fadeStart = 0;
+	private blend = new BlendClock();
 	/**
 	 * Blend factor of a pair held by setUrlPair (0 = first URL, 1 = second).
 	 * While set it replaces the fade timer and `previous` stays loaded;
@@ -373,7 +374,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 * coverage never dips or over-darkens.
 	 */
 	private outgoing: { plain?: PlainFrame; seamless?: SeamlessFrame } | undefined;
-	private crossfadeStart = 0;
+	private crossfade = new BlendClock();
 
 	private arrows: GpuArrowConfig | undefined;
 	private contours: GpuContourStyle | undefined;
@@ -440,7 +441,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 
 	/**
 	 * Change the temporal blend duration at runtime — an animation loop sets it
-	 * to its frame interval so consecutive timesteps morph back to back.
+	 * to its frame interval so consecutive timesteps morph back to back. It
+	 * applies from the next blend on: one in flight keeps the duration it
+	 * started with.
 	 */
 	setFadeMs(fadeMs: number): void {
 		this.fadeMs = fadeMs;
@@ -665,7 +668,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 						}
 					}
 					if (this.seamlessPrev) {
-						this.fadeStart = performance.now();
+						this.blend.start(this.fadeMs);
 					} else {
 						this.beginCrossfade();
 					}
@@ -898,7 +901,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				this.particlePrev = this.current.directions
 					? { values: this.current.values, directions: this.current.directions }
 					: undefined;
-				this.fadeStart = performance.now();
+				this.blend.start(this.fadeMs);
 			} else if (this.current && this.fadeMs > 0 && recropped) {
 				this.particlePrev = undefined;
 				if (recropped === frame.values) {
@@ -913,7 +916,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 						timeMs: this.current.timeMs
 					};
 					this.arrowPrevSampler = this.current.sampler;
-					this.fadeStart = performance.now();
+					this.blend.start(this.fadeMs);
 				}
 			} else {
 				this.previous = undefined;
@@ -953,7 +956,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 
 	/** Progress 0..1 of the temporal blend: a held pair's factor, else the fade timer. */
 	private blendMix(): number {
-		return this.heldMix ?? Math.min(1, (performance.now() - this.fadeStart) / this.fadeMs);
+		return this.heldMix ?? this.blend.progress();
 	}
 
 	/**
@@ -1033,7 +1036,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private seamlessMix(frame: SeamlessFrame): number {
 		// A first load draws before its commit sets the factor.
 		if (frame.from) return this.heldMix ?? frame.from.factor;
-		return Math.min(1, (performance.now() - this.fadeStart) / this.fadeMs);
+		return this.blend.progress();
 	}
 
 	/**
@@ -1053,7 +1056,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private beginCrossfade(): void {
 		if (this.fadeMs <= 0 || (!this.current && !this.seamless)) return;
 		this.outgoing = { plain: this.current, seamless: this.seamless };
-		this.crossfadeStart = performance.now();
+		this.crossfade.start(this.fadeMs);
 	}
 
 	setOpacity(opacity: number): void {
@@ -1359,7 +1362,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		// one fades in on top, so the combined coverage stays at p throughout.
 		let opacity = this.opacity;
 		if (this.outgoing) {
-			const t = Math.min(1, (performance.now() - this.crossfadeStart) / this.fadeMs);
+			const t = this.crossfade.progress();
 			if (t >= 1) {
 				this.outgoing = undefined;
 			} else {
