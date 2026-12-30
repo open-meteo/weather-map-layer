@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.2](https://github.com/open-meteo/weather-map-layer/compare/v0.4.1...v0.4.2) (2026-12-30)
+
+
+### Features
+
+* carry rain and cloud along the wind through the temporal blend ([#439](https://github.com/open-meteo/weather-map-layer/issues/439)) ([fdbb436](https://github.com/open-meteo/weather-map-layer/commit/fdbb436f75a9c6ab5436ea0e3ec187892430f72c))
+* draw time steps from textures kept on the GPU ([#446](https://github.com/open-meteo/weather-map-layer/issues/446)) ([ceb633f](https://github.com/open-meteo/weather-map-layer/commit/ceb633f6e3fa542351fd09603020db1f6e22319a))
+* let the host limit the frame rate of blends ([#448](https://github.com/open-meteo/weather-map-layer/issues/448)) ([6785c3d](https://github.com/open-meteo/weather-map-layer/commit/6785c3def49b70e97412c42e679605ec60b1239d))
+* read indexed GRIB2 files (NOAA GFS archive, ECMWF open data) ([#384](https://github.com/open-meteo/weather-map-layer/issues/384)) ([1376a81](https://github.com/open-meteo/weather-map-layer/commit/1376a817ad44630e5bff4bc8ba2a6e649fa762fe))
+
+
+### Bug Fixes
+
+* **colorscales:** use seconds for wind wave periods and peak swell periods ([#440](https://github.com/open-meteo/weather-map-layer/issues/440)) ([0b1af52](https://github.com/open-meteo/weather-map-layer/commit/0b1af52f0ce471427d16dc0a6af1c439267b2c64))
+* improvement to color scale for 5 air quality variables ([#441](https://github.com/open-meteo/weather-map-layer/issues/441)) ([649778d](https://github.com/open-meteo/weather-map-layer/commit/649778d7fde28dcaba4677d69b7cd4e28859806b))
+* let a blend keep the duration it started with ([#445](https://github.com/open-meteo/weather-map-layer/issues/445)) ([e4f75e8](https://github.com/open-meteo/weather-map-layer/commit/e4f75e86b151e93722528acd67098745589588ad))
+* read the right column at the seam and on the nodes of regular grids ([#444](https://github.com/open-meteo/weather-map-layer/issues/444)) ([1daa1fa](https://github.com/open-meteo/weather-map-layer/commit/1daa1fa0fc25ae6bf8223e8fe2eac7931a8f3fda))
+* span the blended colour lookup up to the last band centre ([#442](https://github.com/open-meteo/weather-map-layer/issues/442)) ([a3f15ba](https://github.com/open-meteo/weather-map-layer/commit/a3f15ba8cc6d334a7f8208afe4653b79d1b87b76))
+
+
+### Performance Improvements
+
+* decode large fields in bands and speed up the upload copy ([#447](https://github.com/open-meteo/weather-map-layer/issues/447)) ([d11579d](https://github.com/open-meteo/weather-map-layer/commit/d11579d08ddde6e38fc79e0ceb044e0cdb91f534))
+
 ## [0.4.1](https://github.com/open-meteo/weather-map-layer/compare/v0.4.0...v0.4.1) (2026-12-29)
 
 
