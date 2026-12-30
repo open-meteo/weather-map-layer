@@ -117,6 +117,15 @@ export interface WeatherGpuLayerOptions {
 	 * new timestep on the same grid. 0 disables blending. @default 250
 	 */
 	fadeMs?: number;
+	/**
+	 * Most frames per second the layer asks for while it blends or dissolves.
+	 * Every one of them is a redraw of the whole map, the basemap included,
+	 * so on a device that is busy drawing them a lower rate (30) costs half
+	 * as much for a blend that looks the same: weather moves by less than a
+	 * pixel between two frames. 0 lifts the limit as well.
+	 * @default undefined (every frame of the display)
+	 */
+	maxBlendFps?: number;
 	/** Draw the colour-mapped raster field. Disable for an arrows-only layer. @default true */
 	drawRaster?: boolean;
 	/**
@@ -301,6 +310,9 @@ const releaseSharedRenderer = (gl: WebGL2RenderingContext): void => {
 	}
 };
 
+/** How much sooner than its interval a limited blend asks for its next frame (requestBlendFrame). */
+const BLEND_FRAME_SLACK_MS = 2;
+
 export class WeatherGpuLayer implements CustomLayerInterface {
 	id: string;
 	type = 'custom' as const;
@@ -332,6 +344,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	/** `domain|variable` of the winds a domain turned out not to have. */
 	private advectUnavailable = new Set<string>();
 	private blend = new BlendClock();
+	/** Time between two frames of a blend, 0 for every frame of the display (setMaxBlendFps). */
+	private blendFrameMs = 0;
+	private blendFrameTimer: ReturnType<typeof setTimeout> | undefined;
 	/**
 	 * Blend factor of a pair held by setUrlPair (0 = first URL, 1 = second).
 	 * While set it replaces the fade timer and `previous` stays loaded;
@@ -419,6 +434,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		this.settings = options.settings ?? defaultOmProtocolSettings;
 		this.opacity = options.opacity ?? 1;
 		this.fadeMs = options.fadeMs ?? 250;
+		this.setMaxBlendFps(options.maxBlendFps);
 		this.drawRaster = options.drawRaster ?? true;
 		this.textureCacheMb = options.textureCacheMb;
 		this.onFatalError = options.onFatalError;
@@ -448,6 +464,31 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 */
 	setFadeMs(fadeMs: number): void {
 		this.fadeMs = fadeMs;
+	}
+
+	/** Change the frame rate of blends at runtime (see `maxBlendFps`); undefined or 0 lifts the limit. */
+	setMaxBlendFps(fps: number | undefined): void {
+		this.blendFrameMs = fps !== undefined && fps > 0 ? 1000 / fps : 0;
+	}
+
+	/**
+	 * Ask for the next frame of a blend or dissolve in flight: the next one of
+	 * the display, or the next one the frame rate limit allows.
+	 */
+	private requestBlendFrame(): void {
+		if (this.blendFrameMs <= 0) {
+			this.map?.triggerRepaint();
+			return;
+		}
+		if (this.blendFrameTimer !== undefined) return;
+		// Counted from the frame being drawn, less a little: the display takes
+		// the request at its next refresh, and one that arrives a moment after
+		// a refresh would wait for a whole further one. Layers drawn in the
+		// same frame ask at the same moment, so they share their frames.
+		this.blendFrameTimer = setTimeout(() => {
+			this.blendFrameTimer = undefined;
+			this.map?.triggerRepaint();
+		}, this.blendFrameMs - BLEND_FRAME_SLACK_MS);
 	}
 
 	/**
@@ -1295,6 +1336,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 
 	onRemove(): void {
 		window.removeEventListener('focus', this.onFocus);
+		clearTimeout(this.blendFrameTimer);
+		this.blendFrameTimer = undefined;
 		this.particleSystem?.dispose();
 		this.particleSystem = undefined;
 		this.elevationBuilder?.dispose();
@@ -1391,7 +1434,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 					this.renderPlain(gl2, projection, out.plain, under, true);
 				}
 				opacity = p * e;
-				this.map.triggerRepaint();
+				this.requestBlendFrame();
 			}
 		}
 
@@ -1438,7 +1481,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			const held = this.heldMix !== undefined;
 			if (mix < 1) {
 				prevTexture = this.rasterTexture(lattice, this.previous.values, this.previous.gridUniforms);
-				if (!held) this.map!.triggerRepaint(); // keep animating the blend
+				if (!held) this.requestBlendFrame(); // keep animating the blend
 			} else if (!held) {
 				this.previous = undefined;
 				this.arrowPrevSampler = undefined;
@@ -1765,7 +1808,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		} else if (!still && this.seamlessPrev) {
 			mix = this.seamlessMix(frame);
 			if (mix < 1) {
-				this.map!.triggerRepaint(); // keep animating the blend
+				this.requestBlendFrame(); // keep animating the blend
 			} else {
 				this.seamlessPrev = undefined;
 				this.arrowPrevSampler = undefined;
@@ -1802,7 +1845,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				if (next !== value) revealAnimating = true;
 				this.seamlessReveal.set(layerDef.domainValue, next);
 			}
-			if (revealAnimating) this.map!.triggerRepaint();
+			if (revealAnimating) this.requestBlendFrame();
 		}
 
 		// Advected blend: the composite drifts along the wind between the two
