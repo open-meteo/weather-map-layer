@@ -355,6 +355,31 @@ describe('gpu color lut', () => {
 			expect(lut.data[4 * i + 3]).toBe(Math.round(255 * expected[3]));
 		}
 	});
+
+	it('reaches the last colour of a blended scale', () => {
+		const lut = buildColorLut(scale, true);
+		// The last band is as wide as the one below it, its centre is at 50
+		expect(lut.min).toBe(-20);
+		expect(lut.max).toBe(50);
+
+		// The shader clamps above the lookup, so the last texel stands for every
+		// value beyond it
+		const lastIndex = (LUT_SIZE - 1) * 4;
+		const beyond = getColor(scale, 1000, true);
+		expect(Array.from(lut.data.subarray(lastIndex, lastIndex + 3))).toEqual([
+			beyond[0],
+			beyond[1],
+			beyond[2]
+		]);
+
+		const step = (lut.max - lut.min) / (LUT_SIZE - 1);
+		for (let i = 0; i < LUT_SIZE; i += 37) {
+			const expected = getColor(scale, lut.min + i * step, true);
+			expect(lut.data[4 * i]).toBe(Math.trunc(expected[0]));
+			expect(lut.data[4 * i + 1]).toBe(Math.trunc(expected[1]));
+			expect(lut.data[4 * i + 2]).toBe(Math.trunc(expected[2]));
+		}
+	});
 });
 
 describe('gpu arrow anchors', () => {
