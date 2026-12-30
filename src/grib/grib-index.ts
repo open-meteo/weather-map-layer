@@ -77,7 +77,3 @@ export const findGribRecord = <Record extends GribIndexRecord>(
 	}
 	return undefined;
 };
-
-/** The HTTP `Range` header value fetching exactly this record's message. */
-export const gribRecordRange = (record: GribIndexRecord): string =>
-	`bytes=${record.offset}-${record.end ?? ''}`;

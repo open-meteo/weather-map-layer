@@ -3,8 +3,9 @@
  * (complex packing with spatial differencing, the template every GFS field
  * uses) with values checked against ecCodes' `grib_get_data`, against a
  * message cut from an ECMWF open data file (CCSDS compression, the template
- * every field there uses), and against synthetic messages for the layouts
- * and codes the real ones do not show.
+ * every field there uses), against small messages ecCodes wrote in the
+ * packings and scan orders neither of them shows, and against synthetic
+ * messages for the layouts and codes that are left.
  */
 import { decodeGrib2, toSouthWestOrigin } from '../grib/grib2-decoder';
 import { readFileSync } from 'node:fs';
@@ -22,14 +23,66 @@ const fixture = new Uint8Array(
 const ecmwfFixture = new Uint8Array(
 	readFileSync(new URL('./fixtures/ecmwf-r-10hpa.grib2', import.meta.url))
 );
-// Where its data representation section starts: after the 16-byte indicator,
-// every section begins with its length and number
-const ECMWF_SECTION_5 = (() => {
-	const view = new DataView(ecmwfFixture.buffer);
+/**
+ * Where section `number` of a message starts: after the 16-byte indicator,
+ * every section begins with its length and number.
+ */
+const sectionStart = (message: Uint8Array, number: number): number => {
+	const view = new DataView(message.buffer, message.byteOffset, message.byteLength);
 	let position = 16;
-	while (ecmwfFixture[position + 4] !== 5) position += view.getUint32(position);
+	while (message[position + 4] !== number) position += view.getUint32(position);
 	return position;
+};
+const ECMWF_SECTION_5 = sectionStart(ecmwfFixture, 5);
+
+/** `message` with only the first `keep` bytes of its data, the lengths put right. */
+const withDataCut = (message: Uint8Array, keep: number): Uint8Array => {
+	const data = sectionStart(message, 7);
+	const cut = new Uint8Array(data + 5 + keep + 4);
+	cut.set(message.subarray(0, data + 5 + keep));
+	cut.set([0x37, 0x37, 0x37, 0x37], data + 5 + keep);
+	const view = new DataView(cut.buffer);
+	view.setUint32(data, 5 + keep);
+	view.setUint32(12, cut.length);
+	return cut;
+};
+
+/**
+ * Messages ecCodes wrote, in one file: a 12 x 8 and an 8 x 3 field of the
+ * synthetic builder, repacked or rescanned with `grib_set -r -s <recipe>`.
+ * The JSON beside it holds what `grib_get_data` reads from each, in scan
+ * order and, for the scan orders, placed by the coordinates it reports.
+ */
+const packingMessages = (() => {
+	const file = new Uint8Array(
+		readFileSync(new URL('./fixtures/eccodes-packings.grib2', import.meta.url))
+	);
+	const view = new DataView(file.buffer);
+	const messages: Uint8Array[] = [];
+	for (let position = 0; position < file.length;) {
+		const length = view.getUint32(position + 12);
+		messages.push(file.subarray(position, position + length));
+		position += length;
+	}
+	return messages;
 })();
+const packings: {
+	name: string;
+	recipe: string;
+	values: (number | null)[];
+	southWestOrigin?: (number | null)[];
+}[] = JSON.parse(
+	readFileSync(new URL('./fixtures/eccodes-packings.json', import.meta.url), 'utf8')
+);
+
+const expectValues = (values: Float32Array, expected: (number | null)[]) => {
+	expect(values).toHaveLength(expected.length);
+	expected.forEach((value, i) => {
+		// The packings step by 1/128, so a value one step off does not pass
+		if (value === null) expect(values[i], `point ${i}`).toBeNaN();
+		else expect(values[i], `point ${i}`).toBeCloseTo(value, 3);
+	});
+};
 
 describe('decodeGrib2', () => {
 	describe('GFS message with complex packing and spatial differencing', () => {
@@ -188,11 +241,23 @@ describe('decodeGrib2', () => {
 		});
 
 		it('reports a data section that ends early', () => {
-			const message = ecmwfFixture.slice();
-			// Claim a reference interval more than the data holds
-			const view = new DataView(message.buffer);
-			view.setUint32(ECMWF_SECTION_5 + 5, view.getUint32(ECMWF_SECTION_5 + 5) + 64 * 128);
-			expect(() => decodeGrib2(message)).toThrow('ended before all values were read');
+			expect(() => decodeGrib2(withDataCut(ecmwfFixture, 2000))).toThrow(
+				'ended before all values were read'
+			);
+		});
+	});
+
+	describe('packings as ecCodes writes them', () => {
+		it.each(packings.map((packing, i) => ({ ...packing, i })))('decodes $name', ({ i, values }) => {
+			expectValues(decodeGrib2(packingMessages[i]).values, values);
+		});
+
+		it('names the secondary missing values it does not decode', () => {
+			const i = packings.findIndex(({ name }) => name === 'complex packing with missing values');
+			const message = packingMessages[i].slice();
+			// Missing value management sits at offset 22 of section 5
+			message[sectionStart(message, 5) + 22] = 2;
+			expect(() => decodeGrib2(message)).toThrow('secondary missing values');
 		});
 	});
 
@@ -300,6 +365,56 @@ describe('decodeGrib2', () => {
 			expect(() => decodeGrib2(message)).toThrow('Corrupt GRIB message');
 		});
 
+		it('rejects a section running past the end of the message', () => {
+			const message = fixture.slice();
+			new DataView(message.buffer).setUint32(sectionStart(message, 5), 100_000);
+			expect(() => decodeGrib2(message)).toThrow('runs past the end of the message');
+		});
+
+		// Counts out of corrupt bytes: each of these used to reserve gigabytes
+		// before the decoder noticed that the data does not hold them
+		it('rejects more values than the grid has points before unpacking them', () => {
+			const message = fixture.slice();
+			const section5 = sectionStart(message, 5);
+			const view = new DataView(message.buffer);
+			view.setUint32(section5 + 5, 300_000_000);
+			expect(() => decodeGrib2(message)).toThrow('holds 300000000 values for a 1440x721 grid');
+			// Simple packing at zero bits per value asks nothing of the data section
+			view.setUint16(section5 + 9, 0);
+			message[section5 + 19] = 0;
+			expect(() => decodeGrib2(message)).toThrow('holds 300000000 values for a 1440x721 grid');
+		});
+
+		it('rejects more groups than values before reading their lists', () => {
+			const message = fixture.slice();
+			new DataView(message.buffer).setUint32(sectionStart(message, 5) + 31, 300_000_000);
+			expect(() => decodeGrib2(message)).toThrow('declares 300000000 groups for 1038240 values');
+		});
+
+		it('rejects a grid of more points than any model has', () => {
+			const message = fixture.slice();
+			const section3 = sectionStart(message, 3);
+			const view = new DataView(message.buffer);
+			view.setUint32(section3 + 30, 60_000);
+			view.setUint32(section3 + 34, 60_000);
+			expect(() => decodeGrib2(message)).toThrow('for a 60000x60000 grid');
+		});
+
+		it('rejects simple packing whose data is shorter than its values', () => {
+			const message = buildGrib2Message({
+				ni: 4,
+				nj: 2,
+				lat1: 0,
+				lon1: 0,
+				di: 1,
+				dj: 1,
+				values: [1, 2, 3, 4, 5, 6, 7, 200]
+			});
+			expect(() => decodeGrib2(withDataCut(message, 3))).toThrow(
+				'ended before all values were read'
+			);
+		});
+
 		it('names an unsupported data representation template', () => {
 			const message = buildGrib2Message({
 				ni: 2,
@@ -367,6 +482,13 @@ describe('toSouthWestOrigin', () => {
 		);
 		expect([...toSouthWestOrigin(field)]).toEqual([1, 2, 3, 4]);
 	});
+
+	it.each(packings.flatMap((packing, i) => (packing.southWestOrigin ? [{ ...packing, i }] : [])))(
+		'places a $name where ecCodes has its points',
+		({ i, southWestOrigin }) => {
+			expectValues(toSouthWestOrigin(decodeGrib2(packingMessages[i])), southWestOrigin!);
+		}
+	);
 
 	it('puts the ECMWF field in the layout of the ecmwf_ifs025 grid', () => {
 		const field = decodeGrib2(ecmwfFixture);

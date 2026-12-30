@@ -120,9 +120,10 @@ export class WeatherMapLayerFileReader {
 	/** Memoizes one backend per URL, so repeat reads skip the HEAD request. */
 	private readonly backendPool: OmHttpBackendPool;
 	/**
-	 * Reads the GRIB index URLs; holds its own inventory and field caches.
-	 * Unset until the first such URL: its code is a chunk of its own, which a
-	 * page showing `.om` files only never downloads.
+	 * Reads the GRIB index URLs: the bytes of the messages go through `cache`,
+	 * the inventories and decoded fields are its own to keep. Unset until the
+	 * first such URL: its code is a chunk of its own, which a page showing
+	 * `.om` files only never downloads.
 	 */
 	private gribReader?: Promise<GribFileReader>;
 
@@ -153,7 +154,8 @@ export class WeatherMapLayerFileReader {
 				new GribFileReader({
 					useSAB: this.config.useSAB,
 					retries: this.config.retries,
-					derivationRules: this.config.derivationRules
+					derivationRules: this.config.derivationRules,
+					cache: this.cache
 				}),
 			(error) => {
 				// Not kept, so the next read asks for the chunk again

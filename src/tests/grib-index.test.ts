@@ -1,5 +1,5 @@
 import { gfsCompanionIndexUrls, gfsGribVariable, gfsStoredVariables } from '../grib/gfs';
-import { findGribRecord, gribRecordRange, gribStepKind, parseGribIndex } from '../grib/grib-index';
+import { findGribRecord, gribStepKind, parseGribIndex } from '../grib/grib-index';
 import { describe, expect, it } from 'vitest';
 
 const INDEX = `1:0:d=2026102700:PRMSL:mean sea level:3 hour fcst:
@@ -34,11 +34,6 @@ describe('parseGribIndex', () => {
 
 	it('skips blank and malformed lines', () => {
 		expect(parseGribIndex('\n1:0:d=2026102700:TMP\n\n')).toEqual([]);
-	});
-
-	it('formats the byte range of a record', () => {
-		expect(gribRecordRange(records[1])).toBe('bytes=988044-1074556');
-		expect(gribRecordRange(records[8])).toBe('bytes=3325948-');
 	});
 });
 

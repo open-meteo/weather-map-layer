@@ -363,7 +363,7 @@ On a cross-origin isolated page every worker shares one copy of the grid and its
 
 ## Indexed GRIB2 files (NOAA GFS archive)
 
-The protocol also reads GRIB2 files that come with an NCEP `.idx` inventory, such as NOAA's GFS archive on AWS Open Data (`noaa-gfs-bdp-pds`, every run since 2021). The inventory lists the byte offset of every message in the file, so a variable costs one small index fetch and one range request for its message; nothing else of the multi-hundred-megabyte file is downloaded. The message is decoded in the browser (complex packing with spatial differencing, as NCEP writes it) and cached, so other viewports and derived variables (wind speed from the components) reuse it. The GRIB reader is a chunk of its own that the protocol loads with the first such URL, so a page showing `.om` files only does not download it. The server has to answer range requests: a response with the whole file is rejected, not downloaded. The source's attribution names the producer of the data (NOAA, ECMWF) next to Open-Meteo.
+The protocol also reads GRIB2 files that come with an NCEP `.idx` inventory, such as NOAA's GFS archive on AWS Open Data (`noaa-gfs-bdp-pds`, every run since 2021). The inventory lists the byte offset of every message in the file, so a variable costs one small index fetch and one range request for its message; nothing else of the multi-hundred-megabyte file is downloaded. The message is decoded in the browser (complex packing with spatial differencing, as NCEP writes it) and cached, so other viewports and derived variables (wind speed from the components) reuse it. Its bytes go through the block cache of the `.om` reads (`fileReaderConfig.cache`), in blocks of that cache's size: with a persistent cache they survive a reload, they count towards its one budget, and `clearBlockCache()` removes them. A prefetch only downloads into that cache; a few decoded fields are kept in memory on top for repeat reads. The GRIB reader is a chunk of its own that the protocol loads with the first such URL, so a page showing `.om` files only does not download it. The server has to answer range requests: a response with the whole file is rejected, not downloaded. The source's attribution names the producer of the data (NOAA, ECMWF) next to Open-Meteo. The GPU layer is not a map source and shows no attribution: a host drawing an index URL with it has to show the producer's credit itself, which `getProtocolInstance(settings).omFileReader.gribAttribution(indexUrl)` returns as HTML. ECMWF's licence (CC BY 4.0) requires that credit.
 
 The om URL names the **index file**, and since its path has no Open-Meteo domain segment, the grid comes from a `domain` parameter. The file has to hold that grid: a field of another size is rejected. On an `.om` URL the path keeps naming the domain, and a `domain` parameter contradicting it is an error:
 
@@ -391,6 +391,10 @@ const omUrl = `https://data.ecmwf.int/forecasts/20261209/00z/ifs/0p25/oper/20261
 `ecmwfGribVariable(name)` and `ecmwfStoredVariables(parseEcmwfIndex(text))` are the counterparts of the GFS functions, from the same entry point. `precipitation` is the precipitation rate at the valid time (`tprate`); the sums ECMWF accumulates from the start of the run (`tp`, snowfall, radiation) are not read, and neither are the members of the ensemble files.
 
 See `examples/ecmwf-archive.html` for a run and forecast hour picker over Google's mirror of the open data (`storage.googleapis.com/ecmwf-open-data`), which keeps every run.
+
+### Credits
+
+The CCSDS decoding follows the decoder of [libaec](https://github.com/MathisRosenhauer/libaec), which is under the BSD 2-Clause licence: Copyright 2026 Mathis Rosenhauer, Moritz Hanke, Joerg Behrens, Luis Kornblueh. The test fixture `src/tests/fixtures/ecmwf-r-10hpa.grib2` is one message of ECMWF's open data, © ECMWF, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Seamless Composite Domains
 

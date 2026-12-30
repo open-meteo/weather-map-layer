@@ -68,6 +68,13 @@ interface DataRepresentation {
 
 const GRIB_MAGIC = 0x47524942; // "GRIB"
 const END_MAGIC = 0x37373737; // "7777"
+/**
+ * More points than any model writes on one grid (a global 0.05° grid has 26
+ * million). The sizes a message declares are checked before anything is
+ * allocated for them: a count out of corrupt bytes would otherwise reserve
+ * gigabytes, and take seconds to fill them, before the data runs out.
+ */
+const MAX_GRID_POINTS = 50_000_000;
 
 /**
  * Decodes the GRIB2 message at the start of `bytes`. Trailing bytes after the
@@ -99,6 +106,9 @@ export const decodeGrib2 = (bytes: Uint8Array): Grib2Field => {
 		// Its length and number are the least a section holds; a shorter one
 		// (corrupt bytes) would never move the position on
 		if (length < 5) throw new Error(`Corrupt GRIB message: a section of ${length} bytes`);
+		if (position + length > totalLength) {
+			throw new Error('Corrupt GRIB message: a section runs past the end of the message');
+		}
 		const number = bytes[position + 4];
 		const section = bytes.subarray(position, position + length);
 		switch (number) {
@@ -122,11 +132,19 @@ export const decodeGrib2 = (bytes: Uint8Array): Grib2Field => {
 		throw new Error('GRIB message lacks a grid, data representation or data section');
 	}
 
-	const packed = unpack(data, representation);
-	const values = bitmap ? applyBitmap(packed, bitmap, grid.ni * grid.nj) : packed;
-	if (values.length !== grid.ni * grid.nj) {
-		throw new Error(`GRIB message holds ${values.length} values for a ${grid.ni}x${grid.nj} grid`);
+	// A bitmap leaves points out of the packed values; without one there is a
+	// value for every point
+	const points = grid.ni * grid.nj;
+	const { numberOfValues } = representation;
+	if (
+		points > MAX_GRID_POINTS ||
+		(bitmap ? numberOfValues > points || bitmap.length * 8 < points : numberOfValues !== points)
+	) {
+		throw new Error(`GRIB message holds ${numberOfValues} values for a ${grid.ni}x${grid.nj} grid`);
 	}
+
+	const packed = unpack(data, representation);
+	const values = bitmap ? applyBitmap(packed, bitmap, points) : packed;
 
 	return {
 		...grid,
@@ -429,8 +447,9 @@ const readUnaryRun = (reader: BitReader, target: Float64Array, count: number): v
 
 const unpackSimple = (data: Uint8Array, repr: DataRepresentation): Float32Array => {
 	const count = repr.numberOfValues;
-	const integers = new Float64Array(count);
 	const width = repr.bitsPerValue;
+	if (count * width > data.length * 8) throw new Error(ENDED);
+	const integers = new Float64Array(count);
 	if (width > 0) {
 		const reader = new BitReader(data);
 		if (width <= 32) {
@@ -445,6 +464,14 @@ const unpackSimple = (data: Uint8Array, repr: DataRepresentation): Float32Array 
 const unpackComplex = (data: Uint8Array, repr: DataRepresentation): Float32Array => {
 	const count = repr.numberOfValues;
 	const groups = repr.numberOfGroups;
+	// A group holds at least one value
+	if (groups > count) {
+		throw new Error(`GRIB message declares ${groups} groups for ${count} values`);
+	}
+	const management = repr.missingValueManagement;
+	if (management > 1) {
+		throw new Error('GRIB complex packing with secondary missing values is not supported');
+	}
 	const reader = new BitReader(data);
 
 	// Spatial differencing descriptors: the first value(s) of the field and the
@@ -494,14 +521,12 @@ const unpackComplex = (data: Uint8Array, repr: DataRepresentation): Float32Array
 	}
 	const order = repr.template === 3 ? repr.differencingOrder : 0;
 
-	const management = repr.missingValueManagement;
 	if (management === 0) {
 		return unpackGroups(reader, repr, references, widths, lengths, order, first1, first2, minimum);
 	}
 
-	// With missing value management, all-ones (and all-ones minus one for the
-	// secondary missing value) in a group's width mark a missing point, so
-	// every value is looked at on its own
+	// With missing value management, all-ones in a group's width mark a
+	// missing point, so every value is looked at on its own
 	const integers = new Float64Array(count);
 	const missing = new Uint8Array(count);
 	const referenceAllOnes = 2 ** repr.bitsPerValue - 1;
@@ -514,16 +539,14 @@ const unpackComplex = (data: Uint8Array, repr: DataRepresentation): Float32Array
 			const allOnes = 2 ** width - 1;
 			for (let m = 0; m < length; m++, k++) {
 				const value = reader.read(width);
-				if (value === allOnes || (management === 2 && value === allOnes - 1)) {
+				if (value === allOnes) {
 					missing[k] = 1;
 				} else {
 					integers[k] = value + reference;
 				}
 			}
 		} else {
-			const groupMissing =
-				reference === referenceAllOnes || (management === 2 && reference === referenceAllOnes - 1);
-			if (groupMissing) missing.fill(1, k, k + length);
+			if (reference === referenceAllOnes) missing.fill(1, k, k + length);
 			else integers.fill(reference, k, k + length);
 			k += length;
 		}
@@ -802,11 +825,12 @@ export const toSouthWestOrigin = (field: Grib2Field): Float32Array => {
 	const out = new Float32Array(ni * nj);
 
 	const global = Math.abs(ni * field.di - 360) < field.di;
-	// Source column of output column 0: the one at 180° W, going by the
-	// longitude of the message's first column
-	const shift = global
-		? Math.round(((((-180 - field.lon1) % 360) + 360) % 360) / field.di) % ni
-		: 0;
+	// Columns of the message from its first one to the one at 180° W, counted
+	// the way the message scans
+	const toDateLine = field.iScansNegatively ? field.lon1 + 180 : -180 - field.lon1;
+	const shift = global ? Math.round((((toDateLine % 360) + 360) % 360) / field.di) % ni : 0;
+	// Scanning east to west, a regional field starts at its last column
+	const eastmost = global ? shift : ni - 1;
 
 	for (let row = 0; row < nj; row++) {
 		const sourceRow = field.jScansNegatively ? nj - 1 - row : row;
@@ -814,7 +838,7 @@ export const toSouthWestOrigin = (field: Grib2Field): Float32Array => {
 		const outStart = row * ni;
 		if (field.iScansNegatively) {
 			for (let column = 0; column < ni; column++) {
-				const sourceColumn = ni - 1 - ((column + shift) % ni);
+				const sourceColumn = (eastmost - column + ni) % ni;
 				out[outStart + column] = values[sourceStart + sourceColumn];
 			}
 		} else {

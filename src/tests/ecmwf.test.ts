@@ -12,6 +12,7 @@ import {
 } from '../grib/ecmwf';
 import { GribFileReader } from '../grib/grib-file-reader';
 import { isGribIndexUrl } from '../om-file-reader';
+import { LruBlockCache } from '@openmeteo/file-reader';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildGrib2Message } from './grib2-fixtures';
@@ -171,7 +172,12 @@ describe('GribFileReader with an ECMWF index', () => {
 		);
 	};
 	const createReader = () =>
-		new GribFileReader({ useSAB: false, retries: 0, derivationRules: defaultDerivationRules });
+		new GribFileReader({
+			useSAB: false,
+			retries: 0,
+			derivationRules: defaultDerivationRules,
+			cache: new LruBlockCache()
+		});
 	const rounded = (values: Float32Array | undefined, decimals = 2): number[] =>
 		[...values!].map((v) => Math.round(v * 10 ** decimals) / 10 ** decimals + 0);
 
