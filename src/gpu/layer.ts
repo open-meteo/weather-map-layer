@@ -50,7 +50,7 @@ import type { ArrowAnchors, ArrowSampler, GpuArrowConfig } from './arrows';
 import { BlendClock } from './blend-clock';
 import { CompositeTarget } from './composite-target';
 import { ContourField } from './contour-field';
-import { loadOmUrl } from './data';
+import { type LoadedOmData, loadOmUrl } from './data';
 import { downsampleVectorGrid } from './downsample';
 import { computeGridUniforms } from './grid-uniforms';
 import type { GpuGridUniforms } from './grid-uniforms';
@@ -77,6 +77,7 @@ import type { GpuElevationMap, TerrainSource } from './terrain-elevation';
 import type {
 	Bounds,
 	ClippingOptions,
+	Domain,
 	GridData,
 	InterpolationMethod,
 	LayerRenderData,
@@ -689,10 +690,13 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		// A held pair loads both timesteps on the exact current crop: a larger
 		// cached crop reused for one of them would break the geometry equality
 		// the value blend needs.
-		const [loaded, fromLoaded] = await Promise.all([
-			loadOmUrl(omUrl, this.settings, signal, held !== undefined),
-			held ? loadOmUrl(held.fromUrl, this.settings, signal, true) : undefined
-		]);
+		const kept = held ? undefined : this.keptFrameData(request);
+		const [loaded, fromLoaded] = kept
+			? [kept, undefined]
+			: await Promise.all([
+					loadOmUrl(omUrl, this.settings, signal, held !== undefined),
+					held ? loadOmUrl(held.fromUrl, this.settings, signal, true) : undefined
+				]);
 		if (sequence !== this.loadSequence) return null;
 
 		const values = loaded.data.values;
@@ -785,6 +789,15 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			const g = gridUniforms;
 			await this.warmRasterTexture(latband, values, g, frame.stateKey);
 			if (sequence !== this.loadSequence) return null;
+			// The grid's own values, as read: what a later frame of this data can
+			// draw from without them (keptFrameData)
+			if (!latband) {
+				this.renderer.keepValueTexture(values, {
+					ranges: loaded.ranges,
+					bounds: loaded.bounds,
+					scaleFactor: loaded.data.scaleFactor
+				});
+			}
 			// A mesh that is about to drift takes the field from its lattice too
 			if (latband && this.current?.advect) {
 				await this.warmRasterTexture(latband, values, g, undefined, true);
@@ -971,7 +984,9 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		if (mix >= 1 || (mix <= 0 && this.heldMix === undefined)) return undefined;
 		const from = this.previous.values;
 		const to = this.current.values;
-		if (from.length !== to.length) return undefined;
+		// A frame drawn from a kept texture has no values here to mix: the
+		// commit then starts from the frame it replaces
+		if (from.length !== to.length || to.length === 0) return undefined;
 		return WeatherGpuLayer.lerpValues(from, to, mix);
 	}
 
@@ -1398,6 +1413,21 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		still: boolean
 	): void {
 		const renderer = this.renderer!;
+
+		// A frame without its values (keptFrameData) lives by its texture: once
+		// the budget has evicted that one, the data is read after all
+		const lost = (values: Float32Array, grid: { nx: number; ny: number }): boolean =>
+			values.length === 0 && grid.nx * grid.ny > 0 && !renderer.hasValueTexture(values);
+		if (lost(frame.values, frame.gridUniforms)) {
+			if (!still && this.restoring !== frame) {
+				this.restoring = frame;
+				void this.setUrl(frame.url).catch(() => {});
+			}
+			return;
+		}
+		if (this.previous && lost(this.previous.values, this.previous.gridUniforms)) {
+			this.previous = undefined;
+		}
 
 		const lattice = frame.latband && this.latbandDrawLattice(frame.latband);
 
@@ -2497,6 +2527,40 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		this.latticeWaits.add(lattice);
 		void lattice.then(() => this.map?.triggerRepaint());
 	}
+
+	/**
+	 * The data of a request for a frame that can do without it: the value
+	 * texture is still on the GPU, kept from an earlier frame of the same file
+	 * and variable (keepValueTexture). Going back to that timestep then costs
+	 * no read, no decoding and no upload, so a loop over time is limited by the
+	 * texture budget alone, not by the decoded fields the host keeps in memory
+	 * beside it. Only for a layer that draws from that texture and nothing
+	 * else: arrows, particles and the wind of an advected blend sample the
+	 * arrays, and a native ICON grid draws from fields derived from them.
+	 */
+	private keptFrameData(request: ParsedRequest): LoadedOmData | undefined {
+		if (!this.renderer || this.arrows || this.particles || this.advectVariables.length > 0) {
+			return undefined;
+		}
+		const { domain, bounds } = request.dataOptions;
+		if (domain.grid.type === 'latband') return undefined;
+		// Like a loaded state is reused (getOrCreateState): the data of a view
+		// that contains the requested one serves it
+		const kept = this.renderer.adoptValueTexture(request.fileAndVariableKey, (source) =>
+			source.bounds && bounds ? boundsIncluded(bounds, source.bounds) : !source.bounds && !bounds
+		);
+		if (!kept) return undefined;
+		return {
+			request,
+			domain: domain as Domain,
+			data: { values: kept.values, directions: undefined, scaleFactor: kept.source.scaleFactor },
+			ranges: kept.source.ranges,
+			bounds: kept.source.bounds
+		};
+	}
+
+	/** The frame whose data is being read again after its kept texture was evicted. */
+	private restoring: PlainFrame | undefined;
 
 	/**
 	 * The texture a raster draws an array from: of a native ICON grid on
