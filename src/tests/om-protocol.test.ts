@@ -175,6 +175,33 @@ describe('Request Options', () => {
 			expect(() => parseRequest(url, settings)).toThrow('Invalid domain');
 		});
 
+		it('takes the domain of a GRIB index URL from the query', async () => {
+			const settings = createTestSettings({ domainOptions: [createTestDomain('ncep_gfs025')] });
+			const url =
+				'om://https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261027/00/atmos/gfs.t00z.pgrb2.0p25.f003.idx?domain=ncep_gfs025&variable=temperature_2m';
+
+			const { baseUrl, dataOptions, fileAndVariableKey } = parseRequest(url, settings);
+			expect(baseUrl).toBe(
+				'https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261027/00/atmos/gfs.t00z.pgrb2.0p25.f003.idx'
+			);
+			expect(dataOptions.domain.value).toBe('ncep_gfs025');
+			expect(fileAndVariableKey).toContain('domain=ncep_gfs025');
+		});
+
+		it('keeps the domain of the path, and rejects a domain parameter contradicting it', async () => {
+			const settings = createTestSettings({
+				domainOptions: [createTestDomain('domain1'), createTestDomain('domain2')]
+			});
+			const url = 'om://https://example.com/data_spatial/domain1/file.om?variable=temperature';
+
+			expect(parseRequest(url + '&domain=domain1', settings).dataOptions.domain.value).toBe(
+				'domain1'
+			);
+			expect(() => parseRequest(url + '&domain=domain2', settings)).toThrow(
+				'domain1 in its path but domain2 in its domain parameter'
+			);
+		});
+
 		it('throws for missing variable', async () => {
 			const domainOptions = [createTestDomain('domain1')];
 			const settings = createTestSettings({ domainOptions });

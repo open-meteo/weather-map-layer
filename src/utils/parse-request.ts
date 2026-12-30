@@ -12,12 +12,11 @@ import {
 	DEFAULT_INTERPOLATION,
 	DEFAULT_INTERVAL,
 	DEFAULT_TILE_SIZE,
-	RESOLVE_DOMAIN_REGEX,
 	VALID_ARROW_STYLES,
 	VALID_INTERPOLATIONS,
 	VALID_TILE_SIZES
 } from './constants';
-import { parseUrlComponents } from './parse-url';
+import { parseUrlComponents, urlDomainValue } from './parse-url';
 import { getColorScale, resolveColorScale } from './styling';
 
 import type {
@@ -91,7 +90,7 @@ const defaultResolveDataIdentity = (
 ): DataIdentityOptions => {
 	const { baseUrl, params } = urlComponents;
 
-	const domainValue = baseUrl.match(RESOLVE_DOMAIN_REGEX)?.groups?.domain;
+	const domainValue = urlDomainValue(baseUrl, params);
 
 	if (!domainValue) {
 		throw new Error(`Could not parse domain from URL: ${baseUrl}`);

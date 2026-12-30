@@ -1,11 +1,12 @@
 import { boundsIncluded, constrainBounds } from './utils/bounds';
-import {
-	DEFAULT_INTERPOLATION,
-	RESOLVE_DOMAIN_REGEX,
-	VALID_INTERPOLATIONS
-} from './utils/constants';
+import { DEFAULT_INTERPOLATION, VALID_INTERPOLATIONS } from './utils/constants';
 import { normalizeLon } from './utils/math';
-import { normalizeUrl, parseUrlComponents, replaceUrlDomain } from './utils/parse-url';
+import {
+	normalizeUrl,
+	parseUrlComponents,
+	replaceUrlDomain,
+	urlDomainValue
+} from './utils/parse-url';
 import { type Samplers, createSamplers } from './utils/samplers';
 
 import { type SeamlessLayerFilter, isSeamlessDomain, selectSeamlessLayers } from './domain-helpers';
@@ -74,6 +75,7 @@ export const getProtocolInstance = (settings: OmProtocolSettings): OmProtocolIns
 
 export const clearBlockCache = async (): Promise<void> => {
 	await omProtocolInstance?.omFileReader.cache.clear();
+	omProtocolInstance?.omFileReader.clearGribCache();
 	omProtocolInstance?.stateByKey.clear();
 };
 
@@ -365,7 +367,7 @@ const lookupSamplers = async (
 
 	// A composite has no state of its own: its value comes from its sub-domains'
 	// states, finest-first, like its pixels.
-	const domainValue = baseUrl.match(RESOLVE_DOMAIN_REGEX)?.groups?.domain;
+	const domainValue = urlDomainValue(baseUrl, params);
 	const domain = domainOptions.find((d) => d.value === domainValue);
 	const stateKeys = domain
 		? resolveLayers(domain, baseUrl, fileAndVariableKey, domainOptions, { zoom }).map(

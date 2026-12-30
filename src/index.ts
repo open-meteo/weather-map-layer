@@ -26,6 +26,7 @@ export {
 } from './derivation-rules';
 export { getCachedResolvedClipping } from './utils/parse-request';
 export { getColor, getColorScale } from './utils/styling';
+export { isGribIndexUrl } from './om-file-reader';
 
 // Classes
 

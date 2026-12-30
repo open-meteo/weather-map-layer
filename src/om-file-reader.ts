@@ -7,12 +7,15 @@ import {
 } from '@openmeteo/file-reader';
 
 import {
-	type DerivationContext,
+	type ResolvedDerivation,
 	type VariableDerivationRule,
+	applyDerivation,
 	defaultDerivationRules,
 	patternMatches,
+	resolveDerivation,
 	variableIsAccumulated
 } from './derivation-rules';
+import type { GribFileReader } from './grib/grib-file-reader';
 
 import type { Data, DimensionRange, Domain } from './types';
 
@@ -87,6 +90,16 @@ export interface ReadContext {
 	runs?: DimensionRange[];
 }
 
+/**
+ * Whether a data URL names a GRIB index file rather than an `.om` file: an
+ * NCEP `.idx` inventory or an ECMWF `.index` file. The suffixes repeat those
+ * of the products in grib/grib-product.ts instead of being imported from
+ * there: a static import would put the GRIB code into this chunk, and a
+ * module shared with the `…/grib` entry would become a chunk of its own that
+ * every page fetches.
+ */
+export const isGribIndexUrl = (url: string): boolean => /\.(?:idx|index)$/.test(url);
+
 export const defaultFileReaderConfig: Required<
 	Omit<FileReaderConfig, 'cache' | 'derivationRules'>
 > = {
@@ -95,21 +108,24 @@ export const defaultFileReaderConfig: Required<
 	eTagValidation: false
 };
 
-/** A rule that claimed the requested variable for one file, with what it reads. */
-interface ResolvedDerivation {
-	rule: VariableDerivationRule;
-	sourceVars: string[];
-	context: DerivationContext;
-}
-
 /**
- * Convenience class for reading from OM-files implementing some utility conversions during reading.
+ * Convenience class for reading from OM-files implementing some utility
+ * conversions during reading. A URL naming a GRIB index file (`.idx` or
+ * `.index`) is read from the indexed GRIB2 file instead, through the same
+ * derivation rules.
  */
 export class WeatherMapLayerFileReader {
 	readonly cache: BlockCache;
 	readonly config: Required<Omit<FileReaderConfig, 'cache'>>;
 	/** Memoizes one backend per URL, so repeat reads skip the HEAD request. */
 	private readonly backendPool: OmHttpBackendPool;
+	/**
+	 * Reads the GRIB index URLs: the bytes of the messages go through `cache`,
+	 * the inventories and decoded fields are its own to keep. Unset until the
+	 * first such URL: its code is a chunk of its own, which a page showing
+	 * `.om` files only never downloads.
+	 */
+	private gribReader?: Promise<GribFileReader>;
 
 	constructor(config: FileReaderConfig = {}) {
 		this.config = {
@@ -130,6 +146,24 @@ export class WeatherMapLayerFileReader {
 				retries: this.config.retries
 			}
 		});
+	}
+
+	private loadGribReader(): Promise<GribFileReader> {
+		this.gribReader ??= import('./grib/grib-file-reader').then(
+			({ GribFileReader }) =>
+				new GribFileReader({
+					useSAB: this.config.useSAB,
+					retries: this.config.retries,
+					derivationRules: this.config.derivationRules,
+					cache: this.cache
+				}),
+			(error) => {
+				// Not kept, so the next read asks for the chunk again
+				this.gribReader = undefined;
+				throw error;
+			}
+		);
+		return this.gribReader;
 	}
 
 	/**
@@ -208,53 +242,30 @@ export class WeatherMapLayerFileReader {
 	/**
 	 * The first rule claiming `variable` for this file, or undefined when the
 	 * variable is read as stored. Only rules whose pattern matches the name are
-	 * asked, so a file is not listed for names no rule is interested in. A
-	 * read through a rule needing the time step is rejected when the caller
-	 * passed none; a prefetch only needs the source names and goes ahead.
+	 * asked, so a file is not listed for names no rule is interested in.
 	 */
-	private async resolveDerivation(
+	private async resolveFileDerivation(
 		reader: OmFileReader,
 		variable: string,
 		read: ReadContext,
 		prefetch = false
 	): Promise<ResolvedDerivation | undefined> {
-		const candidates = this.config.derivationRules.filter((rule) =>
-			patternMatches(rule.pattern, variable)
-		);
-		if (candidates.length === 0) return undefined;
+		const rules = this.config.derivationRules;
+		if (!rules.some((rule) => patternMatches(rule.pattern, variable))) return undefined;
 
 		const stored = await listRootVariables(reader);
-		const context: DerivationContext = {
-			variable,
-			stored,
-			deltaTimeHours: read.deltaTimeHours,
-			domain: read.domain
-		};
-
-		for (const rule of candidates) {
-			const sourceVars = rule.getSourceVars(context);
-			if (sourceVars === null) continue;
-			if (sourceVars.length === 0) {
-				throw new Error(`Derivation rule for ${variable} returned no source variables`);
-			}
-			if (rule.usesDeltaTime && context.deltaTimeHours === undefined && !prefetch) {
-				throw new Error(
-					`${variable} is derived from the length of the file's time step, which the caller did not pass (deltaTimeHours)`
-				);
-			}
-			return { rule, sourceVars, context };
-		}
-		return undefined;
+		return resolveDerivation(rules, variable, stored, read.deltaTimeHours, prefetch, read.domain);
 	}
 
 	/** Read variable data using a derivation rule. */
 	private async readWithDerivationRule(
 		reader: OmFileReader,
-		{ rule, sourceVars, context }: ResolvedDerivation,
+		derivation: ResolvedDerivation,
 		ranges: DimensionRange[] | null,
 		signal?: AbortSignal,
 		runs?: DimensionRange[]
 	): Promise<Data> {
+		const { sourceVars } = derivation;
 		// Get readers for source variables (each can hit the network for its
 		// metadata block, so resolve them concurrently). allSettled rather than
 		// all, so a child created by one lookup still reaches the cleanup below
@@ -285,26 +296,12 @@ export class WeatherMapLayerFileReader {
 				sourceReaders.map((sourceReader) => this.readArray(sourceReader!, readRanges, runs, signal))
 			);
 
-			// Process using the rule
-			const data = rule.process(sourceData, context);
-
-			// A rule may build its output with plain typed-array methods. Moving it
-			// into shared memory once per read keeps the grid zero-copy for the tile
-			// workers, which would otherwise clone it per tile.
-			if (this.config.useSAB) {
-				data.values = intoSharedBuffer(data.values);
-				data.directions = intoSharedBuffer(data.directions);
-			}
-
-			// Every derivation rule defines its quantization scale factor so the
-			// half-quantum threshold offset is always available. `'primary'` inherits
-			// the first source variable's stored scale factor — exact when `values`
-			// is that variable passed through unchanged (speed/direction, wave), and a
-			// good proxy for derived magnitudes (wind speed from u/v).
-			data.scaleFactor =
-				rule.scaleFactor === 'primary' ? sourceReaders[0]!.scaleFactor() : rule.scaleFactor;
-
-			return data;
+			return applyDerivation(
+				derivation,
+				sourceData,
+				sourceReaders[0]!.scaleFactor(),
+				this.config.useSAB
+			);
 		} finally {
 			// Child readers hold their own wasm allocations; disposing the scoped
 			// root reader does not free them.
@@ -345,7 +342,7 @@ export class WeatherMapLayerFileReader {
 	 * and direction. Selecting the file and reading from it is a single atomic
 	 * step, so concurrent reads of different files cannot interleave.
 	 *
-	 * @param omUrl The .om file URL to read from.
+	 * @param omUrl The .om file URL to read from, or the index URL of an indexed GRIB2 file.
 	 * @param variable The variable to read.
 	 * @param ranges The ranges to read. If null, all dimensions are read.
 	 * @param signal Optional AbortSignal
@@ -359,6 +356,20 @@ export class WeatherMapLayerFileReader {
 		signal?: AbortSignal,
 		read: ReadContext = {}
 	): Promise<Data> {
+		if (isGribIndexUrl(omUrl)) {
+			// GRIB stores precipitation as a rate, so the per-step sums the
+			// `.om` files hold, and the time step dividing them, do not apply
+			const gribReader = await this.loadGribReader();
+			return gribReader.readVariable(
+				omUrl,
+				variable,
+				ranges,
+				signal,
+				read.deltaTimeHours,
+				read.domain
+			);
+		}
+
 		const accumulated = variableIsAccumulated(variable);
 		if (accumulated && read.deltaTimeHours === undefined) {
 			throw new Error(
@@ -366,7 +377,7 @@ export class WeatherMapLayerFileReader {
 			);
 		}
 		const data = await this.withReader(omUrl, async (reader) => {
-			const derivation = await this.resolveDerivation(reader, variable, read);
+			const derivation = await this.resolveFileDerivation(reader, variable, read);
 
 			if (derivation) {
 				return this.readWithDerivationRule(reader, derivation, ranges, signal, read.runs);
@@ -388,8 +399,13 @@ export class WeatherMapLayerFileReader {
 		ranges: DimensionRange[] | null = null,
 		signal?: AbortSignal
 	): Promise<void> {
+		if (isGribIndexUrl(omUrl)) {
+			// A GRIB message is fetched whole, so the ranges play no part
+			const gribReader = await this.loadGribReader();
+			return gribReader.prefetchVariable(omUrl, variable, signal);
+		}
 		await this.withReader(omUrl, async (reader) => {
-			const derivation = await this.resolveDerivation(reader, variable, {}, true);
+			const derivation = await this.resolveFileDerivation(reader, variable, {}, true);
 			const varsToPrefetch = derivation ? derivation.sourceVars : [variable];
 
 			await Promise.all(
@@ -422,12 +438,30 @@ export class WeatherMapLayerFileReader {
 	 * read only pays for its data blocks. No variable data is requested.
 	 */
 	async warmFile(omUrl: string): Promise<void> {
+		if (isGribIndexUrl(omUrl)) return (await this.loadGribReader()).warmIndex(omUrl);
 		await this.withReader(omUrl, async () => {});
 	}
 
-	/** Drop all memoized backends, forcing fresh HEAD metadata requests. */
+	/** The credit of the producer of the GRIB file behind an index URL, as HTML. */
+	async gribAttribution(indexUrl: string): Promise<string> {
+		return (await this.loadGribReader()).attribution(indexUrl);
+	}
+
+	/** Drop all memoized backends and GRIB inventories, forcing fresh metadata requests. */
 	clearBackends(): void {
 		this.backendPool.clear();
+		this.clearGribCache();
+	}
+
+	/**
+	 * Drop the GRIB inventories and decoded fields. A reader still loading has
+	 * cached nothing yet, and one that failed to load never will.
+	 */
+	clearGribCache(): void {
+		this.gribReader?.then(
+			(reader) => reader.clear(),
+			() => {}
+		);
 	}
 }
 
@@ -470,7 +504,6 @@ const perHour = (data: Data, deltaTimeHours: number): Data => {
 	return data;
 };
 
-/** `array` in a SharedArrayBuffer: itself when it already is, otherwise a copy. */
 /**
  * `runs` within `range`, widened to whole chunks of the last dimension and
  * joined where they then touch: a chunk is decoded as a whole anyway.
@@ -491,11 +524,4 @@ const chunkRuns = (
 		else pieces.push({ start, end });
 	}
 	return pieces;
-};
-
-const intoSharedBuffer = (array: Float32Array | undefined): Float32Array | undefined => {
-	if (!array || array.buffer instanceof SharedArrayBuffer) return array;
-	const shared = new Float32Array(new SharedArrayBuffer(array.byteLength));
-	shared.set(array);
-	return shared;
 };

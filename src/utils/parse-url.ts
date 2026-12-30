@@ -39,6 +39,25 @@ const parseTileIndex = (url: string): { tileIndex: TileIndex | null; remainingUr
  * om://<baseUrl>/<z>/<x>/<y>           (tile request, no params)
  * om://<baseUrl>                       (tilejson request, no params)
  */
+/**
+ * The domain an om URL names. A data-spatial URL has it as the path segment
+ * before the file, and that segment also locates the data, so it decides. A
+ * file from elsewhere (a GRIB index on NOAA's bucket) has no such segment and
+ * names its grid in the `domain` parameter. Both at once have to agree: a
+ * parameter overriding the path would lay one model's grid over another
+ * model's file.
+ */
+export const urlDomainValue = (baseUrl: string, params: URLSearchParams): string | undefined => {
+	const inPath = baseUrl.match(RESOLVE_DOMAIN_REGEX)?.groups?.domain;
+	const inQuery = params.get('domain') ?? undefined;
+	if (inPath && inQuery && inPath !== inQuery) {
+		throw new Error(
+			`The URL names the domain ${inPath} in its path but ${inQuery} in its domain parameter`
+		);
+	}
+	return inPath ?? inQuery;
+};
+
 export const parseUrlComponents = (url: string): ParsedUrlComponents => {
 	const { tileIndex, remainingUrl } = parseTileIndex(url);
 

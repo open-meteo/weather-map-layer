@@ -112,6 +112,8 @@ The repository contains an `examples` directory with ready-to-run demos:
 - `examples/combined-variables.html` – shows multiple data sources on the same map.
 - `examples/partial-requests.html` – demonstrates partial / incremental data requests.
 - `examples/interpolation.html` – switch the interpolation method live via the `interpolation` URL parameter.
+- `examples/gfs-archive.html` – historical GFS runs read from NOAA's indexed GRIB2 archive, see [Indexed GRIB2 files](#indexed-grib2-files-noaa-gfs-archive).
+- `examples/ecmwf-archive.html` – historical IFS runs read from ECMWF's open data, see [ECMWF open data](#ecmwf-open-data).
 
 Run the examples by opening the corresponding `.html` file in a browser.
 
@@ -358,6 +360,41 @@ const unsubscribe = OMWeatherMapLayer.onGridLoadProgress(({ url, phase, loaded, 
 ```
 
 On a cross-origin isolated page every worker shares one copy of the grid and its mesh. Elsewhere it has to be copied, so two workers receive a copy each and render the tiles of that grid.
+
+## Indexed GRIB2 files (NOAA GFS archive)
+
+The protocol also reads GRIB2 files that come with an NCEP `.idx` inventory, such as NOAA's GFS archive on AWS Open Data (`noaa-gfs-bdp-pds`, every run since 2021). The inventory lists the byte offset of every message in the file, so a variable costs one small index fetch and one range request for its message; nothing else of the multi-hundred-megabyte file is downloaded. The message is decoded in the browser (complex packing with spatial differencing, as NCEP writes it) and cached, so other viewports and derived variables (wind speed from the components) reuse it. Its bytes go through the block cache of the `.om` reads (`fileReaderConfig.cache`), in blocks of that cache's size: with a persistent cache they survive a reload, they count towards its one budget, and `clearBlockCache()` removes them. A prefetch only downloads into that cache; a few decoded fields are kept in memory on top for repeat reads. The GRIB reader is a chunk of its own that the protocol loads with the first such URL, so a page showing `.om` files only does not download it. The server has to answer range requests: a response with the whole file is rejected, not downloaded. The source's attribution names the producer of the data (NOAA, ECMWF) next to Open-Meteo. The GPU layer is not a map source and shows no attribution: a host drawing an index URL with it has to show the producer's credit itself, which `getProtocolInstance(settings).omFileReader.gribAttribution(indexUrl)` returns as HTML. ECMWF's licence (CC BY 4.0) requires that credit.
+
+The om URL names the **index file**, and since its path has no Open-Meteo domain segment, the grid comes from a `domain` parameter. The file has to hold that grid: a field of another size is rejected. On an `.om` URL the path keeps naming the domain, and a `domain` parameter contradicting it is an error:
+
+```ts
+// GFS 0.25°, run 2026-10-27 00Z, forecast hour 3
+const omUrl = `https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261027/00/atmos/gfs.t00z.pgrb2.0p25.f003.idx?domain=ncep_gfs025&variable=temperature_2m`;
+
+// GFS 0.13° surface fluxes on the native Gaussian grid
+const sfluxUrl = `https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261027/00/atmos/gfs.t00z.sfluxgrbf003.grib2.idx?domain=ncep_gfs013&variable=temperature_2m`;
+```
+
+Variables are requested by their Open-Meteo names. The helpers around the indexes have their own entry point, `@openmeteo/weather-map-layer/grib`: `gfsGribVariable(name)` tells which GRIB record a name reads, with the unit conversion applied (Kelvin to °C, Pa to hPa, kg/m²/s to mm/h), and `gfsStoredVariables(parseGribIndex(text))` lists the names an inventory holds, so a UI can offer them. The derivation rules apply as for `.om` files: `wind_speed_10m` is derived from `UGRD`/`VGRD`, `dew_point_2m` is read as stored where the product has `DPT`. The 0.25° output is split over `pgrb2` and `pgrb2b`; a pressure level the first file lacks is looked up in the second one by the protocol. GFS stores precipitation and showers as rates, so they are per hour without a `delta_time_hours` parameter. Radiation, the heat fluxes and the UV index only exist as averages over a period, and are shown as stored: the period restarts every six hours, so forecast hour 3 holds the mean of hours 0 to 3 and forecast hour 6 that of hours 0 to 6. The precipitation family's `rain` and `snowfall`, which derive from the water equivalent the `.om` files store, have no GFS record and are not available.
+
+See `examples/gfs-archive.html` for a run and forecast hour picker over the archive.
+
+### ECMWF open data
+
+ECMWF's open data (`data.ecmwf.int`, the last four days; mirrored on AWS as `ecmwf-forecasts`, back to 2023) is read the same way. Its indexes are `.index` files with one JSON object per message, the GRIB file is the same URL ending in `.grib2`, and the messages are CCSDS-compressed:
+
+```ts
+// IFS 0.25°, run 2026-12-09 00Z, forecast hour 3
+const omUrl = `https://data.ecmwf.int/forecasts/20261209/00z/ifs/0p25/oper/20261209000000-3h-oper-fc.index?domain=ecmwf_ifs025&variable=temperature_2m`;
+```
+
+`ecmwfGribVariable(name)` and `ecmwfStoredVariables(parseEcmwfIndex(text))` are the counterparts of the GFS functions, from the same entry point. `precipitation` is the precipitation rate at the valid time (`tprate`); the sums ECMWF accumulates from the start of the run (`tp`, snowfall, radiation) are not read, and neither are the members of the ensemble files.
+
+See `examples/ecmwf-archive.html` for a run and forecast hour picker over Google's mirror of the open data (`storage.googleapis.com/ecmwf-open-data`), which keeps every run.
+
+### Credits
+
+The CCSDS decoding follows the decoder of [libaec](https://github.com/MathisRosenhauer/libaec), which is under the BSD 2-Clause licence: Copyright 2026 Mathis Rosenhauer, Moritz Hanke, Joerg Behrens, Luis Kornblueh. The test fixture `src/tests/fixtures/ecmwf-r-10hpa.grib2` is one message of ECMWF's open data, © ECMWF, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Seamless Composite Domains
 
