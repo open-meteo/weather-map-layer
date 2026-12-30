@@ -139,6 +139,12 @@ const freezingLevelHeightScale = transformScale(
 	'm'
 );
 
+// Wind waves have shorter periods than swell. Keep the 7 s and 9 s bands and add detail below them.
+const windWavePeriodScale: BreakpointColorScale = {
+	...(COLOR_SCALES['swell_period'] as BreakpointColorScale),
+	breakpoints: [0, 1, 2, 3, 4, 5, 6, 7, 9, 12]
+};
+
 export const COLOR_SCALES_WITH_ALIASES: ColorScales = {
 	...COLOR_SCALES,
 	boundary_layer_height: transformScale(
@@ -201,8 +207,8 @@ export const COLOR_SCALES_WITH_ALIASES: ColorScales = {
 	tertiary_swell_wave_height: COLOR_SCALES['swell'],
 	wave_peak_period: COLOR_SCALES['swell_period'],
 	wave_period: COLOR_SCALES['swell_period'],
-	wind_wave_peak_period: COLOR_SCALES['swell_period'],
-	wind_wave_period: COLOR_SCALES['swell_period'],
+	wind_wave_peak_period: windWavePeriodScale,
+	wind_wave_period: windWavePeriodScale,
 	swell_wave_peak_period: COLOR_SCALES['swell_period'],
 	swell_wave_period: COLOR_SCALES['swell_period'],
 	secondary_swell_wave_period: COLOR_SCALES['swell_period'],
