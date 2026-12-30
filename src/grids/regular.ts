@@ -116,7 +116,7 @@ export class RegularGrid implements GridInterface {
 		lon: number
 	): { x: number; y: number; xFraction: number; yFraction: number } | null {
 		// Compute floating-point grid indices from origin
-		const xRaw = (lon - this.originLon) / this.dx;
+		let xRaw = (lon - this.originLon) / this.dx;
 		const yRaw = (lat - this.originLat) / this.dy;
 
 		// Check y bounds (works for both positive and negative dy)
@@ -129,6 +129,10 @@ export class RegularGrid implements GridInterface {
 			if (xRaw < 0 || xRaw >= this.nx) {
 				return null;
 			}
+		} else if (xRaw < 0) {
+			// Just west of an origin that lies east of -180 (e.g. meteofrance_wave):
+			// the cell between the last column and column 0
+			xRaw += 360 / Math.abs(this.dx);
 		}
 
 		const y = Math.floor(yRaw);
@@ -137,9 +141,10 @@ export class RegularGrid implements GridInterface {
 		// small visual hack for "incomplete" icon global grids
 		// compare: https://github.com/open-meteo/weather-map-layer/pull/148#discussion_r2681391084
 		const x = Math.min(Math.floor(xRaw), this.nx - 1);
-		const absDx = Math.abs(this.dx);
-		const effectiveDx = this.wrapLastCellDouble && xRaw >= this.nx - 1 ? absDx * 2 : absDx;
-		const xFraction = Math.abs((lon - this.originLon) % effectiveDx) / effectiveDx;
+		const cellSteps = this.wrapLastCellDouble && xRaw >= this.nx - 1 ? 2 : 1;
+		// From the same quotient as `x`: a separate modulo can round to the other
+		// side of a node and pair its index with the fraction of the cell before
+		const xFraction = (xRaw - x) / cellSteps;
 
 		return { x, y, xFraction, yFraction };
 	}
@@ -281,8 +286,14 @@ export class RegularGrid implements GridInterface {
 		}
 
 		// dx/dy may be negative (rows stored north-to-south), so order the corners
-		const lonA = this.originLon + xLo * this.dx;
-		const lonB = this.originLon + xHi * this.dx;
+		let lonA = this.originLon + xLo * this.dx;
+		let lonB = this.originLon + xHi * this.dx;
+		if (this.longitudeWrap) {
+			// The cell on the same turn as `lon`
+			const turn = 360 * Math.round((lon - (lonA + lonB) / 2) / 360);
+			lonA += turn;
+			lonB += turn;
+		}
 		const latA = this.originLat + yLo * this.dy;
 		const latB = this.originLat + yHi * this.dy;
 		const west = Math.min(lonA, lonB);
