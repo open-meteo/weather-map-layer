@@ -25,16 +25,24 @@ interface ColorLut {
 	max: number;
 }
 
-const scaleDomain = (scale: RenderableColorScale): [number, number] => {
+const scaleDomain = (scale: RenderableColorScale, blend: boolean): [number, number] => {
 	if (scale.type === 'rgba') {
 		return [scale.min, scale.max];
 	}
 	const breakpoints = scale.breakpoints;
-	return [breakpoints[0], breakpoints[breakpoints.length - 1]];
+	const last = breakpoints[breakpoints.length - 1];
+	// Blending anchors each colour at the centre of its band, and the sampler
+	// gives the open last band the width of the band below it. The last colour
+	// is therefore only reached half that width above the last breakpoint, and
+	// the lookup has to span up to there: values beyond it clamp to its last
+	// texel, which would otherwise hold a mix of the last two colours.
+	const tail =
+		blend && breakpoints.length > 1 ? (last - breakpoints[breakpoints.length - 2]) / 2 : 0;
+	return [breakpoints[0], last + tail];
 };
 
 export const buildColorLut = (scale: RenderableColorScale, blend: boolean): ColorLut => {
-	const domain = scaleDomain(scale);
+	const domain = scaleDomain(scale, blend);
 	const min = domain[0];
 	let max = domain[1];
 	if (!(max > min)) {
