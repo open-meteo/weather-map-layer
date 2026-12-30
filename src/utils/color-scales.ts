@@ -4,9 +4,8 @@ export const COLOR_SCALES: ColorScales = {
 	air_quality: {
 		type: 'breakpoint',
 		unit: 'µg/m³',
-		breakpoints: [0, 1, 2, 3, 4, 5, 6],
+		breakpoints: [0, 1, 2, 3, 4, 5],
 		colors: [
-			[80, 240, 230, 1],
 			[80, 240, 230, 1],
 			[80, 204, 170, 1],
 			[240, 230, 65, 1],
