@@ -108,6 +108,47 @@ describe('gpu shader source', () => {
 		expect(contours).toContain('u_contourOpacity');
 	});
 
+	it('carries the field along the wind through the temporal blend', () => {
+		const plain = fragmentSource({ layers: [{ gridKind: 'regular' }], interpolation: 'linear' });
+		expect(plain).not.toContain('u_windMagnitude');
+
+		const advected = fragmentSource({
+			layers: [{ gridKind: 'gaussian' }],
+			interpolation: 'cubic',
+			advect: true
+		});
+		// the previous field upwind, the next one downwind
+		expect(advected).toContain('lat - wind.y * u_advect.x');
+		expect(advected).toContain('lat + wind.y * u_advect.y');
+
+		// a composite reads the wind of every layer, once it has previous textures to carry
+		const layers: FragmentShaderSpec['layers'] = [
+			{ gridKind: 'regular' },
+			{ gridKind: 'gaussian' }
+		];
+		const composite = fragmentSource({
+			layers,
+			interpolation: 'linear',
+			temporal: true,
+			advect: true
+		});
+		expect(composite).toContain(
+			'blendedVector(lat, lon, u_windMagnitude0, u_windDirection0, u_windMagnitude1, u_windDirection1)'
+		);
+		expect(fragmentSource({ layers, interpolation: 'linear', advect: true })).not.toContain(
+			'u_windMagnitude'
+		);
+		// a native ICON mesh adds the drift from the lattice of its grid to its blend in place
+		const mesh = fragmentSource({
+			layers: [{ gridKind: 'latband' }],
+			interpolation: 'linear',
+			advect: true
+		});
+		expect(mesh).toContain('value += mix(vUp, vDown, u_mix) - mix(hereFrom, hereTo, u_mix);');
+		expect(mesh).toContain('uniform ivec2 u_n1;');
+		expect(mesh).not.toContain('u_windMagnitude');
+	});
+
 	it('writes values instead of colours for the contour lattice', () => {
 		const field = fragmentSource({
 			layers: [{ gridKind: 'gaussian' }],

@@ -67,11 +67,21 @@ export interface FragmentShaderSpec {
 	 * rectangular u_clipBounds clip stays independent of this.
 	 */
 	clipMask?: boolean;
+	/**
+	 * Wind-advected temporal blend (lattice layers with previous textures):
+	 * instead of mixing the two timesteps in place, the previous field is read
+	 * upwind and the next one downwind of where the wind carries the air
+	 * between them, so rain and cloud drift with the flow through the blend.
+	 * Every layer brings the wind on its own grid. A native ICON mesh, which
+	 * has no field to read away from its own points, adds the drift to its
+	 * blend in place from a lattice of its grid.
+	 */
+	advect?: boolean;
 }
 
 export const shaderKey = (spec: FragmentShaderSpec): string =>
 	spec.layers.map((l) => `${l.gridKind}:${l.projectionName ?? ''}`).join('|') +
-	`|${spec.interpolation}${spec.temporal ? '|t' : ''}${spec.contours ? '|ct' : ''}${spec.field ? '|fd' : ''}${spec.clipMask ? '|cm' : ''}`;
+	`|${spec.interpolation}${spec.temporal ? '|t' : ''}${spec.contours ? '|ct' : ''}${spec.field ? '|fd' : ''}${spec.clipMask ? '|cm' : ''}${spec.advect ? '|adv' : ''}`;
 
 /**
  * MapLibre's per-projection shader chunk for custom layers
@@ -1214,6 +1224,27 @@ ${vectorLines.join('\n')}
 	return parts.join('\n');
 };
 
+/**
+ * Uniform index of the lattice a native ICON mesh takes its drift from: its
+ * own values are layer 0 of the draw (see latticeSamplingSource).
+ */
+export const LATTICE = 1;
+
+/**
+ * Linear samplers of one regular grid, scalar and vector, under the uniform
+ * names of layer LATTICE: the lattice of a native ICON grid, read by its mesh
+ * for the advected blend.
+ */
+const latticeSamplingSource = [
+	COMMON,
+	BILINEAR_NAN_AWARE,
+	SPLINES,
+	RECT_INTERPOLATORS,
+	VECTOR_HELPERS,
+	rectLinear(VECTOR_LINEAR),
+	generateLayer(LATTICE, { gridKind: 'regular' }, 'linear', true)
+].join('\n');
+
 // ─── Fragment shader assembly ────────────────────────────────────────────────
 
 export const fragmentSource = (spec: FragmentShaderSpec): string => {
@@ -1231,10 +1262,21 @@ export const fragmentSource = (spec: FragmentShaderSpec): string => {
 		// from R32F textures to a finite value that then colours as scale min/max.
 		'precision highp sampler2D;'
 	];
-	parts.push(latband ? COMMON : samplingSource(spec));
-
 	// In-shader temporal blend between two timesteps on the same grids.
 	const multiTemporal = !single && spec.temporal === true;
+	// A mesh has no sampler to read the field with away from its own point,
+	// and a composite without previous textures has nothing to carry
+	const advect = !latband && spec.advect === true && (single || multiTemporal);
+	// ... so a mesh takes the drift from a lattice of its grid (meshAdvectChunk)
+	const meshAdvect = latband && spec.advect === true;
+	parts.push(
+		latband
+			? meshAdvect
+				? latticeSamplingSource
+				: COMMON
+			: samplingSource(advect ? { ...spec, vector: true } : spec)
+	);
+
 	const currentArgs = layers.map((_, i) => `, u_values${i}`).join('');
 	const prevArgs = single ? ', u_valuesPrev' : layers.map((_, i) => `, u_valuesPrev${i}`).join('');
 	const currentValue = latband
@@ -1243,16 +1285,79 @@ export const fragmentSource = (spec: FragmentShaderSpec): string => {
 	const prevValue = latband
 		? `latbandValue(${latbandArguments(spec.interpolation, 'Prev')})`
 		: `blendedValue(lat, lon${prevArgs})`;
+	// Semi-Lagrangian blend: the air at this point was upwind of it at the
+	// previous timestep and will be downwind at the next, so those are the
+	// places the two fields are read at. Where the wind or one of the two
+	// readings is missing, the plain mix in place stands.
+	const windArgs = layers.map((_, i) => `, u_windMagnitude${i}, u_windDirection${i}`).join('');
+	const advectChunk = advect
+		? `
+		vec2 wind = blendedVector(lat, lon${windArgs});
+		if (!isMissing(wind.x)) {
+			// degrees of longitude per degree of latitude; the poles are left alone
+			float narrowing = max(cos(radians(lat)), 0.2);
+			float vUp = blendedValue(
+				lat - wind.y * u_advect.x, lon - wind.x * u_advect.x / narrowing${prevArgs});
+			float vDown = blendedValue(
+				lat + wind.y * u_advect.y, lon + wind.x * u_advect.y / narrowing${currentArgs});
+			if (!isMissing(vUp) && !isMissing(vDown)) {
+				vPrev = vUp;
+				value = vDown;
+			}
+		}`
+		: '';
+	// A mesh draws the blend in place, from its own cells, and adds what the
+	// drift changes about it: the advected blend less the blend in place, both
+	// read from the lattice of the grid. At either end of the blend the two are
+	// the same and nothing is added, so the mesh shows its timesteps exactly as
+	// it does without a wind.
+	const meshAdvectChunk = meshAdvect
+		? `
+		vec2 wind = sampleVector${LATTICE}(u_latticeWindMagnitude, u_latticeWindDirection, lat, lon);
+		if (!isMissing(value) && !isMissing(wind.x)) {
+			float narrowing = max(cos(radians(lat)), 0.2);
+			float vUp = sampleValue${LATTICE}(
+				u_latticePrev, lat - wind.y * u_advect.x, lon - wind.x * u_advect.x / narrowing);
+			float vDown = sampleValue${LATTICE}(
+				u_latticeValues, lat + wind.y * u_advect.y, lon + wind.x * u_advect.y / narrowing);
+			float hereFrom = sampleValue${LATTICE}(u_latticePrev, lat, lon);
+			float hereTo = sampleValue${LATTICE}(u_latticeValues, lat, lon);
+			if (!isMissing(vUp) && !isMissing(vDown) && !isMissing(hereFrom) && !isMissing(hereTo)) {
+				value += mix(vUp, vDown, u_mix) - mix(hereFrom, hereTo, u_mix);
+			}
+		}`
+		: '';
+	const meshAdvectUniforms = meshAdvect
+		? `
+// The field of both timesteps and the wind that carries it, on the lattice of
+// the grid: speed in m/s, and where it comes from.
+uniform sampler2D u_latticeValues;
+uniform sampler2D u_latticePrev;
+uniform sampler2D u_latticeWindMagnitude;
+uniform sampler2D u_latticeWindDirection;
+// Degrees of latitude a wind of 1 m/s covers since the previous timestep (x)
+// and until the next one (y).
+uniform vec2 u_advect;`
+		: '';
+	const advectUniforms = advect
+		? `
+// The wind that carries the field, on the grid of every layer: speed in m/s,
+// and where it comes from.
+${layers.map((_, i) => `uniform sampler2D u_windMagnitude${i};\nuniform sampler2D u_windDirection${i};`).join('\n')}
+// Degrees of latitude a wind of 1 m/s covers since the previous timestep (x)
+// and until the next one (y).
+uniform vec2 u_advect;`
+		: '';
 	const temporal =
 		single || multiTemporal
 			? `
 	if (u_mix < 1.0) {
-		float vPrev = ${prevValue};
+		float vPrev = ${prevValue};${advectChunk}
 		if (!isMissing(value) && !isMissing(vPrev)) {
 			value = mix(vPrev, value, u_mix);
 		} else if (isMissing(value)) {
 			value = vPrev;
-		}
+		}${meshAdvectChunk}
 	}`
 			: '';
 
@@ -1471,7 +1576,7 @@ uniform vec4 u_clipMaskRect;`
 	const clipMaskApply = spec.clipMask ? '\n	fragColor *= clipMaskA;' : '';
 
 	parts.push(`
-${prevUniforms}
+${prevUniforms}${advectUniforms}${meshAdvectUniforms}
 ${contourUniforms}
 ${clipMaskUniforms}
 

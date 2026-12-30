@@ -157,6 +157,10 @@ interface PlainFrame extends RenderStyle {
 	/** Identity of the grid geometry; temporal blending requires equal signatures. */
 	gridSignature: string;
 	halfQuantum: number;
+	/** The wind the temporal blend carries the field along (setAdvection), on the frame's grid. */
+	advect?: { speed: Float32Array; direction: Float32Array };
+	/** Valid time of the timestep (UTC ms), where the URL names one. */
+	timeMs?: number;
 	/** Wind sampler for the arrow pass; only set when the data has directions. */
 	sampler?: ArrowSampler;
 	/** URL-state key, labelling the texture for residency queries. */
@@ -181,6 +185,8 @@ interface PlainFrame extends RenderStyle {
 interface SeamlessEntry {
 	status: 'loading' | 'loaded' | 'skipped';
 	data?: GpuSeamlessLayerData;
+	/** The wind that carries the sub-layer's field (setAdvection), on the grid of `data`. */
+	wind?: { speed: Float32Array; direction: Float32Array };
 	/** First timestep of a held pair, on the grid geometry of `data`. */
 	from?: GpuSeamlessLayerData;
 }
@@ -195,7 +201,11 @@ interface SeamlessFrame extends RenderStyle {
 	 * requested at. Every sub-layer then loads both timesteps, also the ones
 	 * a later zoom brings in, and keeps the first on its entry.
 	 */
-	from?: { request: ParsedRequest; factor: number };
+	from?: { request: ParsedRequest; factor: number; timeMs?: number };
+	/** The same request for each wind variable of the advected blend, best first. */
+	windRequests: ParsedRequest[];
+	/** Valid time of the timestep (UTC ms), where the URL names one. */
+	timeMs?: number;
 	/** Blended wind sampler over the currently drawn sub-layers. */
 	sampler?: ArrowSampler;
 	/** The same over their first timesteps, for a held pair. */
@@ -309,7 +319,16 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private failed = false;
 
 	private current: PlainFrame | undefined;
-	private previous: Pick<PlainFrame, 'values' | 'gridUniforms'> | undefined;
+	private previous:
+		| (Pick<PlainFrame, 'values' | 'gridUniforms' | 'timeMs'> & {
+				/** The frame these values are of, where its wind can carry the blend. */
+				windOf?: PlainFrame;
+		  })
+		| undefined;
+	/** Wind variables for the advected temporal blend, tried in order (setAdvection). */
+	private advectVariables: string[] = [];
+	/** `domain|variable` of the winds a domain turned out not to have. */
+	private advectUnavailable = new Set<string>();
 	private fadeStart = 0;
 	/**
 	 * Blend factor of a pair held by setUrlPair (0 = first URL, 1 = second).
@@ -332,6 +351,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 * temporally in-shader like the single-layer path.
 	 */
 	private seamlessPrev: Map<string, { values: Float32Array; nx: number; ny: number }> | undefined;
+	/** Valid time of what `seamlessPrev` holds, for the advected blend. */
+	private seamlessPrevTimeMs: number | undefined;
+	/** The winds of the sub-layers `seamlessPrev` holds, on the grids they share with the new ones. */
+	private seamlessPrevWind = new Map<string, NonNullable<SeamlessEntry['wind']>>();
 	/**
 	 * Per sub-domain reveal factor 0..1: a finer sub-layer joining the drawn
 	 * composite (lazy load finishing, zoom entering its range) ramps up and
@@ -542,13 +565,22 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 						'gpu: setUrlPair needs two timesteps of the same variable on the same grid'
 					);
 				}
-				from = { request: fromRequest, factor: Math.min(1, Math.max(0, held.factor)) };
+				from = {
+					request: fromRequest,
+					factor: Math.min(1, Math.max(0, held.factor)),
+					timeMs: WeatherGpuLayer.timeOf(fromUrl)
+				};
 			}
 			const renderOptions = request.renderOptions;
 			const frame: SeamlessFrame = {
 				domain: request.dataOptions.domain,
 				request,
 				from,
+				// Parsed with the frame's own request, so they share its crop
+				windRequests: this.advectVariables.map((variable) =>
+					parseRequest(url.replace(/([?&])variable=[^&]*/, `$1variable=${variable}`), this.settings)
+				),
+				timeMs: WeatherGpuLayer.timeOf(url),
 				entries: new Map(),
 				interpolation: renderOptions.interpolation,
 				colorScale: renderOptions.colorScale,
@@ -610,9 +642,28 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 					}
 					this.seamlessPrev = undefined;
 				} else {
-					// A commit landing mid-blend continues from the values on screen.
+					// A commit landing mid-blend continues from the values on screen,
+					// and from the time between the two timesteps they stand for.
 					const snapshot = this.seamlessBlendSnapshot(old);
+					const fromMs = this.seamlessPrevTimeMs;
+					this.seamlessPrevTimeMs =
+						snapshot && old && fromMs !== undefined && old.timeMs !== undefined
+							? fromMs + (old.timeMs - fromMs) * this.seamlessMix(old)
+							: old?.timeMs;
 					this.seamlessPrev = this.seamlessPrevOf(old, frame, snapshot, recroppedPrev);
+					// Its winds carry the blend where the new ones are not there yet
+					this.seamlessPrevWind = new Map();
+					for (const [domainValue, entry] of frame.entries) {
+						const oldEntry = old?.entries.get(domainValue);
+						if (
+							entry.data &&
+							oldEntry?.data &&
+							oldEntry.wind &&
+							geometryKey(oldEntry.data.gridUniforms) === geometryKey(entry.data.gridUniforms)
+						) {
+							this.seamlessPrevWind.set(domainValue, oldEntry.wind);
+						}
+					}
 					if (this.seamlessPrev) {
 						this.fadeStart = performance.now();
 					} else {
@@ -706,6 +757,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			colorScale: renderOptions.colorScale,
 			colorBlend: renderOptions.colorBlend,
 			halfQuantum: computeHalfQuantum(loaded.data.scaleFactor),
+			timeMs: WeatherGpuLayer.timeOf(url),
 			clipBounds: loaded.request.clippingOptions?.bounds,
 			clipping: loaded.request.clippingOptions,
 			sampler,
@@ -719,6 +771,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			cellDegrees: gridCellDegrees(loaded.domain.grid)
 		};
 
+		// The wind the blend carries the field along loads beside the frame,
+		// not before it: a step in time never waits for it.
+		void this.loadFrameWind(frame, url, held !== undefined);
+
 		// Warm the value textures so the commit itself never uploads mid-frame;
 		// large grids stream in row chunks across frames instead of blocking a
 		// mobile main thread with one multi-MB texImage2D.
@@ -726,6 +782,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			const g = gridUniforms;
 			await this.warmRasterTexture(latband, values, g, frame.stateKey);
 			if (sequence !== this.loadSequence) return null;
+			// A mesh that is about to drift takes the field from its lattice too
+			if (latband && this.current?.advect) {
+				await this.warmRasterTexture(latband, values, g, undefined, true);
+				if (sequence !== this.loadSequence) return null;
+			}
 			if (directions && this.particlesReadDirections(g)) {
 				await this.renderer.warmValueTexture(directions, g.nx, g.ny);
 				if (sequence !== this.loadSequence) return null;
@@ -781,7 +842,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				// replaces the fade timer. The neighbouring pair or a re-crop swaps
 				// in place; another variable or domain dissolves.
 				if (this.current?.dataKey !== frame.dataKey) this.beginCrossfade();
-				this.previous = { values: from.values, gridUniforms: frame.gridUniforms };
+				this.previous = {
+					values: from.values,
+					gridUniforms: frame.gridUniforms,
+					timeMs: held && WeatherGpuLayer.timeOf(held.fromUrl)
+				};
 				this.arrowPrevSampler = from.sampler;
 				this.particlePrev = from.directions
 					? { values: from.values, directions: from.directions }
@@ -813,9 +878,19 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				// A commit landing mid-blend continues from the values on screen:
 				// the half-blended field becomes the new morph origin instead of
 				// jumping to the old target first.
+				// ... and so does its time: the blend on screen lies between the
+				// two timesteps it was made of.
+				const snapshot = this.blendSnapshot();
+				const from = this.previous?.timeMs;
+				const to = this.current.timeMs;
 				this.previous = {
-					values: this.blendSnapshot() ?? this.current.values,
-					gridUniforms: this.current.gridUniforms
+					values: snapshot ?? this.current.values,
+					gridUniforms: this.current.gridUniforms,
+					windOf: this.current,
+					timeMs:
+						snapshot && from !== undefined && to !== undefined
+							? from + (to - from) * this.blendMix()
+							: to
 				};
 				this.arrowPrevSampler = this.current.sampler;
 				// Same grid geometry, so the particle pass can morph the wind
@@ -832,7 +907,11 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 					this.arrowPrevSampler = undefined;
 				} else {
 					// Morph from the shown field re-resolved on the new geometry.
-					this.previous = { values: recropped, gridUniforms: frame.gridUniforms };
+					this.previous = {
+						values: recropped,
+						gridUniforms: frame.gridUniforms,
+						timeMs: this.current.timeMs
+					};
 					this.arrowPrevSampler = this.current.sampler;
 					this.fadeStart = performance.now();
 				}
@@ -1003,6 +1082,99 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			this.particleLastTime = 0;
 		}
 		this.map?.triggerRepaint();
+	}
+
+	/**
+	 * Configure (or remove) the wind-advected temporal blend: while one
+	 * timestep morphs into the next, the field is carried along the wind
+	 * between them instead of fading in place, so rain and cloud drift with the
+	 * flow. `variables` are wind variables of the same file (a speed with its
+	 * direction, or a u-component with its v), tried in order: the first one
+	 * the domain has is used, and a domain with none keeps the plain blend.
+	 * Which wind carries a field is the host's to say: the flow at the height
+	 * of the cloud, not the wind at the ground. Applies from the next URL on.
+	 * A seamless composite reads the wind of every sub-domain it draws. The
+	 * mesh of a native ICON grid takes the drift from the lattice of its grid.
+	 */
+	setAdvection(variables: string[] | undefined): void {
+		this.advectVariables = variables ? [...variables] : [];
+		this.map?.triggerRepaint();
+	}
+
+	/**
+	 * How far the wind carries a field through a blend at `mix` between the
+	 * timesteps of `fromMs` and `toMs`: the displacement is split over the
+	 * morph, what lies behind (mix) and what is still to come (1 - mix), and
+	 * carries the sign of the step, so stepping back in time rewinds the drift.
+	 * Undefined where the times are unknown or more than six hours apart: a
+	 * straight line along one wind field is no path any more by then.
+	 */
+	private advectOf(
+		mix: number,
+		fromMs: number | undefined,
+		toMs: number | undefined
+	): GpuDrawOptions['advect'] {
+		if (mix >= 1 || fromMs === undefined || toMs === undefined) return undefined;
+		const seconds = (toMs - fromMs) / 1000;
+		if (seconds === 0 || Math.abs(seconds) > 6 * 3600) return undefined;
+		const degreesPerMps = seconds / 111_320;
+		return { sincePrevious: mix * degreesPerMps, untilNext: (1 - mix) * degreesPerMps };
+	}
+
+	/**
+	 * Loads the wind the temporal blend carries a frame's field along: the
+	 * first of the configured variables the domain has, read from the same file
+	 * on the same crop. It arrives while the frame is on screen, and carries
+	 * the blend to the next timestep, or the blend into this one where it is
+	 * there in time; without it the blend stays in place.
+	 */
+	private async loadFrameWind(frame: PlainFrame, url: string, exactCrop: boolean): Promise<void> {
+		const domain = frame.dataKey.slice(0, frame.dataKey.indexOf('|'));
+		for (const variable of this.advectVariables) {
+			const unavailable = `${domain}|${variable}`;
+			if (this.advectUnavailable.has(unavailable)) continue;
+			try {
+				const windUrl = url.replace(/([?&])variable=[^&]*/, `$1variable=${variable}`);
+				const wind = await loadOmUrl(windUrl, this.settings, undefined, exactCrop);
+				if (!wind.data.values || !wind.data.directions) {
+					this.advectUnavailable.add(unavailable);
+					continue;
+				}
+				// Another crop than the field's (the view moved between the two
+				// reads): no wind for this frame, the next one reads both again
+				if (wind.data.values.length !== frame.values.length) return;
+				frame.advect = { speed: wind.data.values, direction: wind.data.directions };
+				break;
+			} catch {
+				this.advectUnavailable.add(unavailable);
+			}
+		}
+		if (!frame.advect || !this.renderer) return;
+		const g = frame.gridUniforms;
+		// A mesh takes the drift from its lattice: the field goes there as well
+		if (frame.latband)
+			await this.warmRasterTexture(frame.latband, frame.values, g, undefined, true);
+		await this.warmRasterTexture(frame.latband, frame.advect.speed, g, undefined, true);
+		await this.warmRasterTexture(frame.latband, frame.advect.direction, g, undefined, true);
+	}
+
+	/** The textures of a layer's wind, on what the layer draws from (rasterTexture). */
+	private windTextures(
+		lattice: LatBandLattice | undefined,
+		wind: { speed: Float32Array; direction: Float32Array },
+		grid: { nx: number; ny: number }
+	): NonNullable<GpuLayerDraw['wind']> {
+		return {
+			magnitudeTexture: this.rasterTexture(lattice, wind.speed, grid),
+			directionTexture: this.rasterTexture(lattice, wind.direction, grid)
+		};
+	}
+
+	/** Valid time of the timestep an om URL names (UTC ms), if it names one. */
+	private static timeOf(url: string): number | undefined {
+		const match = url.match(/(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})\.om/);
+		if (!match) return undefined;
+		return Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5]);
 	}
 
 	/**
@@ -1223,12 +1395,13 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		still: boolean
 	): void {
 		const renderer = this.renderer!;
+
 		const lattice = frame.latband && this.latbandDrawLattice(frame.latband);
 
 		let mix = 1;
+		if (!still && this.previous) mix = this.blendMix();
 		let prevTexture: WebGLTexture | undefined;
 		if (!still && this.previous) {
-			mix = this.blendMix();
 			const held = this.heldMix !== undefined;
 			if (mix < 1) {
 				prevTexture = this.rasterTexture(lattice, this.previous.values, this.previous.gridUniforms);
@@ -1243,18 +1416,45 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		const clipMask = frame.clipping?.polygons ? renderer.getClipMask(frame.clipping) : undefined;
 		const g = frame.gridUniforms;
 		const mesh = lattice ? undefined : frame.latband;
+
+		// Advected blend: the field drifts along the wind between the two
+		// timesteps, the wind of the new one, or of the one it replaces while
+		// that is the one loaded. A mesh takes the drift from the lattice of
+		// its grid.
+		const previous = this.previous;
+		const windOfPrevious = previous?.windOf?.advect;
+		const wind =
+			frame.advect ??
+			(windOfPrevious?.speed.length === frame.values.length ? windOfPrevious : undefined);
+		let advect =
+			prevTexture && previous && wind
+				? this.advectOf(mix, previous.timeMs, frame.timeMs)
+				: undefined;
+		const drift = mesh && advect ? this.driftLattice(mesh) : undefined;
+		if (mesh && !drift) advect = undefined;
 		const pass: GpuDrawOptions = {
 			projection,
 			layers: [
 				{
 					gridUniforms: lattice?.gridUniforms ?? g,
 					valuesTexture: this.rasterTexture(lattice, frame.values, g, frame.stateKey),
-					mesh: mesh && this.latbandMeshDraw(mesh, frame.interpolation)
+					mesh: mesh && this.latbandMeshDraw(mesh, frame.interpolation),
+					wind: advect && wind && !mesh ? this.windTextures(lattice, wind, g) : undefined,
+					lattice:
+						drift && previous && wind
+							? {
+									gridUniforms: drift.gridUniforms,
+									valuesTexture: this.rasterTexture(drift, frame.values, g),
+									prevTexture: this.rasterTexture(drift, previous.values, previous.gridUniforms),
+									wind: this.windTextures(drift, wind, g)
+								}
+							: undefined
 				}
 			],
 			interpolation: frame.interpolation,
 			prevTexture,
 			mix,
+			advect,
 			lut: renderer.getLut(frame.colorScale, frame.colorBlend),
 			halfQuantum: frame.halfQuantum,
 			opacity: this.drawRaster ? opacity : 0,
@@ -1572,6 +1772,14 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (revealAnimating) this.map!.triggerRepaint();
 		}
 
+		// Advected blend: the composite drifts along the wind between the two
+		// timesteps, every sub-layer with the wind on its own grid.
+		const advect = this.advectOf(
+			mix,
+			frame.from ? frame.from.timeMs : this.seamlessPrevTimeMs,
+			frame.timeMs
+		);
+
 		const drawLayers: GpuLayerDraw[] = [];
 		const drawnData: GpuSeamlessLayerData[] = [];
 		const drawnFrom: GpuSeamlessLayerData[] = [];
@@ -1591,11 +1799,28 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			const g = data.gridUniforms;
 			const lattice = data.latband && this.latbandDrawLattice(data.latband);
 			const prev = mix < 1 ? this.seamlessPrevValues(frame, layerDef.domainValue) : undefined;
+			// A mesh takes the drift from the lattice of its grid
+			const mesh = lattice ? undefined : data.latband;
+			// The wind of the new timestep, or of the one it replaces while that
+			// is the one loaded (a held pair has none of its first timestep)
+			const wind =
+				entry.wind ?? (frame.from ? undefined : this.seamlessPrevWind.get(layerDef.domainValue));
+			const drift = mesh && advect && wind && prev ? this.driftLattice(mesh) : undefined;
 			drawLayers.push({
 				gridUniforms: lattice?.gridUniforms ?? g,
 				valuesTexture: this.rasterTexture(lattice, data.values, g, data.stateKey),
 				prevTexture: prev ? this.rasterTexture(lattice, prev.values, prev) : undefined,
-				reveal: isBase ? undefined : reveal
+				reveal: isBase ? undefined : reveal,
+				wind: advect && wind && !mesh ? this.windTextures(lattice, wind, g) : undefined,
+				lattice:
+					drift && wind && prev
+						? {
+								gridUniforms: drift.gridUniforms,
+								valuesTexture: this.rasterTexture(drift, data.values, g),
+								prevTexture: this.rasterTexture(drift, prev.values, prev),
+								wind: this.windTextures(drift, wind, g)
+							}
+						: undefined
 			});
 			drawnData.push(data);
 			if (entry.from) drawnFrom.push(entry.from);
@@ -1613,13 +1838,24 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		const clipMask = frame.clipping?.polygons ? renderer.getClipMask(frame.clipping) : undefined;
 		const layerwise = drawnData.some((data) => data.latband);
 		if (layerwise) {
-			this.drawSeamlessLayerwise(gl, projection, frame, drawLayers, drawnData, opacity, mix);
+			this.drawSeamlessLayerwise(
+				gl,
+				projection,
+				frame,
+				drawLayers,
+				drawnData,
+				opacity,
+				mix,
+				advect
+			);
 		} else {
 			const pass: GpuDrawOptions = {
 				projection,
 				layers: drawLayers,
 				interpolation: frame.interpolation,
 				mix,
+				// only where every sub-layer in the pass brings its wind (renderer)
+				advect,
 				lut: renderer.getLut(frame.colorScale, frame.colorBlend),
 				// Same convention as the CPU worker: the primary (finest) layer's
 				// quantisation step drives the colour threshold offset.
@@ -1684,7 +1920,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		drawLayers: GpuLayerDraw[],
 		drawnData: GpuSeamlessLayerData[],
 		opacity: number,
-		mix: number
+		mix: number,
+		advect: GpuDrawOptions['advect']
 	): void {
 		const renderer = this.renderer!;
 		const clipMask = frame.clipping?.polygons ? renderer.getClipMask(frame.clipping) : undefined;
@@ -1703,12 +1940,16 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 						{
 							gridUniforms: layer.gridUniforms,
 							valuesTexture: layer.valuesTexture,
-							mesh: mesh && this.latbandMeshDraw(mesh, frame.interpolation)
+							mesh: mesh && this.latbandMeshDraw(mesh, frame.interpolation),
+							wind: layer.wind,
+							lattice: layer.lattice
 						}
 					],
 					interpolation: frame.interpolation,
 					prevTexture: mix < 1 ? layer.prevTexture : undefined,
 					mix,
+					// each layer drifts with its own wind, where it has one
+					advect,
 					lut,
 					halfQuantum: computeHalfQuantum(data.scaleFactor),
 					opacity: this.drawRaster ? opacity : 0,
@@ -2149,6 +2390,10 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			if (this.renderer) {
 				const g = data.gridUniforms;
 				await this.warmRasterTexture(data.latband, data.values, g, data.stateKey);
+				// A mesh that is about to drift takes the field from its lattice too
+				if (data.latband && this.seamless?.entries.get(layerDef.domainValue)?.wind) {
+					await this.warmRasterTexture(data.latband, data.values, g, undefined, true);
+				}
 				const directions = data.data.directions;
 				if (directions && this.particlesReadDirections(g)) {
 					await this.renderer.warmValueTexture(directions, g.nx, g.ny);
@@ -2167,6 +2412,41 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 			data ? { status: 'loaded', data, from: fromData ?? undefined } : { status: 'skipped' }
 		);
 		this.map?.triggerRepaint();
+		// The wind the blend carries the sub-layer along loads beside it, not
+		// before it: a step in time never waits for it (see loadFrameWind).
+		if (data) void this.loadEntryWind(frame, layerDef.domainValue, data, load);
+	}
+
+	/** The wind of a seamless sub-layer for the advected blend, like loadFrameWind. */
+	private async loadEntryWind(
+		frame: SeamlessFrame,
+		domainValue: string,
+		data: GpuSeamlessLayerData,
+		load: (request: ParsedRequest) => Promise<GpuSeamlessLayerData | null>
+	): Promise<void> {
+		let wind: SeamlessEntry['wind'];
+		for (const request of frame.windRequests) {
+			const unavailable = `${data.domain.value}|${String(request.dataOptions.variable)}`;
+			if (this.advectUnavailable.has(unavailable)) continue;
+			const loaded = await load(request).catch(() => null);
+			const direction = loaded?.data.directions;
+			if (!loaded || !direction) {
+				this.advectUnavailable.add(unavailable);
+				continue;
+			}
+			// Another crop than the field's: no wind for this frame, the next reads both again
+			if (geometryKey(loaded.gridUniforms) !== geometryKey(data.gridUniforms)) return;
+			wind = { speed: loaded.values, direction };
+			break;
+		}
+		const entry = frame.entries.get(domainValue);
+		if (!wind || entry?.data !== data) return;
+		entry.wind = wind;
+		if (!this.renderer) return;
+		const g = data.gridUniforms;
+		if (data.latband) await this.warmRasterTexture(data.latband, data.values, g, undefined, true);
+		await this.warmRasterTexture(data.latband, wind.speed, g, undefined, true);
+		await this.warmRasterTexture(data.latband, wind.direction, g, undefined, true);
 	}
 
 	/** Whether a native ICON grid draws from its lattice at the current zoom. */
@@ -2189,6 +2469,20 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 */
 	private latbandDrawLattice(grid: LatBandGrid): LatBandLattice | undefined {
 		if (!this.latticeDraws(grid)) return undefined;
+		const lattice = latbandLattice(grid, DRAW_LATTICE_MAX_NODES);
+		if (lattice instanceof LatBandLattice) return lattice;
+		this.repaintOnceBuilt(lattice);
+		return undefined;
+	}
+
+	/**
+	 * The lattice the mesh of a native ICON grid takes its drift from in an
+	 * advected blend: a mesh cannot be read away from its own points, which is
+	 * what carrying a field along the wind does. The same lattice a view
+	 * zoomed out draws from. One that is not built yet is not waited for: the
+	 * blends until then stay in place.
+	 */
+	private driftLattice(grid: LatBandGrid): LatBandLattice | undefined {
 		const lattice = latbandLattice(grid, DRAW_LATTICE_MAX_NODES);
 		if (lattice instanceof LatBandLattice) return lattice;
 		this.repaintOnceBuilt(lattice);
@@ -2227,8 +2521,17 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		latband: LatBandGrid | undefined,
 		values: Float32Array,
 		grid: { nx: number; ny: number },
-		label?: string
+		label?: string,
+		/** What a mesh takes its drift from in an advected blend (driftLattice). */
+		drift = false
 	): Promise<void> {
+		if (latband && drift && !this.latticeDraws(latband)) {
+			const lattice = this.driftLattice(latband);
+			if (!lattice) return;
+			const g = lattice.gridUniforms;
+			await this.renderer?.warmValueTexture(lattice.field(values), g.nx, g.ny);
+			return;
+		}
 		if (latband && this.latticeDraws(latband)) {
 			const lattice = await latbandLattice(latband, DRAW_LATTICE_MAX_NODES);
 			const g = lattice.gridUniforms;

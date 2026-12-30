@@ -65,6 +65,25 @@ const shaderPrograms = (): ShaderProgram[] => {
 				}
 			}
 		}
+		// the advected temporal blend, per lattice grid, with the contour lattice it feeds
+		for (const layer of LAYERS) {
+			for (const field of [false, true]) {
+				const spec = { layers: [layer], interpolation, advect: true, field };
+				programs.push({
+					label: `raster ${shaderKey(spec)}`,
+					vertex: rasterVertex,
+					fragment: fragmentSource(spec)
+				});
+			}
+		}
+		{
+			const spec = { layers: SEAMLESS, interpolation, temporal: true, advect: true };
+			programs.push({
+				label: `raster ${shaderKey(spec)}`,
+				vertex: rasterVertex,
+				fragment: fragmentSource(spec)
+			});
+		}
 		// the values of the contour lattice, per grid and for a composite
 		for (const layers of [...LAYERS.map((layer) => [layer]), SEAMLESS]) {
 			const spec = { layers, interpolation, field: true };
@@ -113,7 +132,9 @@ const shaderPrograms = (): ShaderProgram[] => {
 					layers: [{ gridKind: 'latband' as const }],
 					interpolation,
 					contours,
-					clipMask: contours
+					clipMask: contours,
+					// the drift a mesh takes from the lattice of its grid
+					advect: contours
 				};
 				programs.push({
 					label: `mesh ${shaderKey(spec)}${elevated ? ' on terrain' : ''}`,
