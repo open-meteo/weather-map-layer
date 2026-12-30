@@ -9,7 +9,7 @@ import {
 	variableSupportsBarbs
 } from '../derivation-rules';
 import type { VariableDerivationRule } from '../derivation-rules';
-import { WeatherMapLayerFileReader } from '../om-file-reader';
+import { WeatherMapLayerFileReader, decodeBands } from '../om-file-reader';
 import { halfQuantum } from '../utils/math';
 import { getColor, getColorScale } from '../utils/styling';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,6 +47,15 @@ class FakeVariable {
 		const span = options?.ranges?.[1] ?? { start: 0, end: this.values.length };
 		this.reads.push(span);
 		return new Float32Array(this.values.slice(span.start, span.end));
+	}
+
+	async readInto(options: {
+		ranges: Array<{ start: number; end: number }>;
+		output: Float32Array;
+	}): Promise<void> {
+		const span = options.ranges[1];
+		this.reads.push(span);
+		options.output.set(this.values.slice(span.start, span.end));
 	}
 
 	async readPrefetch(): Promise<void> {
@@ -555,5 +564,78 @@ describe('precipitation as an hourly rate', () => {
 		await createReader().prefetchVariable('file.om', 'precipitation');
 
 		expect(sum.prefetched).toBe(true);
+	});
+});
+
+describe('decodeBands', () => {
+	const rows = (start: number, end: number) => [
+		{ start, end },
+		{ start: 0, end: 1000 }
+	];
+
+	it('leaves a read alone that is small enough to decode at once', () => {
+		expect(decodeBands(rows(0, 100), [10, 1000], 200_000)).toBeUndefined();
+		// One band would be all there is
+		expect(decodeBands(rows(0, 100), [100, 1000], 50_000)).toBeUndefined();
+	});
+
+	it('cuts the rows into bands of whole chunks that cover the read', () => {
+		const bands = decodeBands(rows(0, 100), [10, 1000], 30_000);
+		expect(bands).toMatchObject({ dimension: 0, extent: 100 });
+		expect(bands?.ranges).toEqual([
+			{ start: 0, end: 30 },
+			{ start: 30, end: 60 },
+			{ start: 60, end: 90 },
+			{ start: 90, end: 100 }
+		]);
+	});
+
+	it('ends every band on a chunk border of the file, wherever the read starts', () => {
+		expect(decodeBands(rows(7, 55), [10, 1000], 20_000)?.ranges).toEqual([
+			{ start: 7, end: 20 },
+			{ start: 20, end: 40 },
+			{ start: 40, end: 55 }
+		]);
+	});
+
+	it('takes a chunk as the least a band holds', () => {
+		expect(decodeBands(rows(0, 40), [20, 1000], 1000)?.ranges).toEqual([
+			{ start: 0, end: 20 },
+			{ start: 20, end: 40 }
+		]);
+	});
+
+	it('cuts the cells of a one-row grid', () => {
+		const cells = [
+			{ start: 0, end: 1 },
+			{ start: 0, end: 100 }
+		];
+		expect(decodeBands(cells, [1, 25], 50)).toMatchObject({
+			dimension: 1,
+			ranges: [
+				{ start: 0, end: 50 },
+				{ start: 50, end: 100 }
+			]
+		});
+	});
+});
+
+describe('a field too large to decode in one go', () => {
+	it('is downloaded at once and decoded band by band into one array', async () => {
+		const values = Array.from({ length: 2_500_000 }, (_, i) => i % 1000);
+		const field = new FakeVariable(values, 10);
+		file.set('temperature_2m', field);
+
+		const data = await createReader().readVariable('https://example.com/t.om', 'temperature_2m');
+
+		expect(field.prefetched).toBe(true);
+		expect(field.reads.length).toBe(3);
+		// Each band starts where the one before ended, on a chunk border
+		expect(field.reads[0].start).toBe(0);
+		expect(field.reads.every((span) => span.start % 4 === 0)).toBe(true);
+		expect(field.reads.at(-1)?.end).toBe(values.length);
+		expect(data.values?.length).toBe(values.length);
+		expect(data.values?.[1_234_567]).toBe(values[1_234_567]);
+		expect(data.values?.[values.length - 1]).toBe(values[values.length - 1]);
 	});
 });

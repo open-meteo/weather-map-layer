@@ -4,7 +4,9 @@ import { LUT_SIZE, buildColorLut } from '../gpu/color-lut';
 import { downsampleVectorGrid } from '../gpu/downsample';
 import { computeGridUniforms } from '../gpu/grid-uniforms';
 import { updateFragmentSource } from '../gpu/particles';
+import { copyForUpload } from '../gpu/renderer';
 import { valueTextureLayout } from '../gpu/renderer';
+import { MISSING_SENTINEL } from '../gpu/shader-source';
 import { fragmentSource, latbandVertexSource, vertexSource } from '../gpu/shader-source';
 import type { FragmentShaderSpec } from '../gpu/shader-source';
 import { getColor } from '../utils/styling';
@@ -576,6 +578,31 @@ describe('gpu value texture layout', () => {
 		const source = fragmentSource({ layers: [{ gridKind: 'regular' }], interpolation: 'linear' });
 		expect(source).toContain('uniform int u_pack0;');
 		expect(source).toContain('m.pack = u_pack0;');
+	});
+});
+
+describe('gpu upload copy', () => {
+	const copy = (values: number[], start: number, count: number): number[] => {
+		const target = new Float32Array(count);
+		copyForUpload(new Float32Array(values), start, count, target, new Uint32Array(target.buffer));
+		return Array.from(target);
+	};
+	const missing = Math.fround(MISSING_SENTINEL);
+
+	it('copies the values as they are', () => {
+		expect(copy([1.5, -2, 0, -0, 1e-40, 3e37], 0, 6)).toEqual(
+			Array.from(new Float32Array([1.5, -2, 0, -0, 1e-40, 3e37]))
+		);
+		expect(copy([1, 2, 3, 4, 5], 2, 2)).toEqual([3, 4]);
+	});
+
+	it('puts the sentinel in place of every value that is not finite', () => {
+		expect(copy([1, NaN, Infinity, -Infinity, 2], 0, 5)).toEqual([1, missing, missing, missing, 2]);
+	});
+
+	it('fills what lies past the end of the array, as the tail of a packed texture does', () => {
+		expect(copy([1, 2, 3], 1, 4)).toEqual([2, 3, missing, missing]);
+		expect(copy([1, 2, 3], 5, 2)).toEqual([missing, missing]);
 	});
 });
 

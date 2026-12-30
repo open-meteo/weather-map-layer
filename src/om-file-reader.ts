@@ -210,12 +210,38 @@ export class WeatherMapLayerFileReader {
 			!pieces ||
 			(pieces.length === 1 && pieces[0].end - pieces[0].start === last.end - last.start)
 		) {
-			return (await variableReader.read({
-				type: OmDataType.FloatArray,
-				ranges,
-				intoSAB: this.config.useSAB,
-				signal
-			})) as Float32Array;
+			const bands = decodeBands(ranges, variableReader.getChunkDimensions());
+			if (!bands) {
+				return (await variableReader.read({
+					type: OmDataType.FloatArray,
+					ranges,
+					intoSAB: this.config.useSAB,
+					signal
+				})) as Float32Array;
+			}
+			// A large field is decoded band by band, with the page left to draw a
+			// frame in between: decoded in one go, a field of several million
+			// values holds the main thread for longer than a frame lasts, which
+			// shows as a stutter each time an animation loads a time step. The
+			// download comes first and all at once, as a single read would do it.
+			await variableReader.readPrefetch({ ranges, signal });
+			const size = ranges.reduce((count, range) => count * (range.end - range.start), 1);
+			const values = this.config.useSAB
+				? new Float32Array(new SharedArrayBuffer(4 * size))
+				: new Float32Array(size);
+			let offset = 0;
+			for (const band of bands.ranges) {
+				if (offset > 0) await nextTask();
+				const count = (size / bands.extent) * (band.end - band.start);
+				await variableReader.readInto({
+					type: OmDataType.FloatArray,
+					ranges: ranges.map((range, i) => (i === bands.dimension ? band : range)),
+					output: values.subarray(offset, offset + count),
+					signal
+				});
+				offset += count;
+			}
+			return values;
 		}
 		const length = last.end - last.start;
 		const values = this.config.useSAB
@@ -508,6 +534,55 @@ const perHour = (data: Data, deltaTimeHours: number): Data => {
  * `runs` within `range`, widened to whole chunks of the last dimension and
  * joined where they then touch: a chunk is decoded as a whole anyway.
  */
+/** Values a decode may take in one go: about three milliseconds' worth. */
+const DECODE_BAND_VALUES = 1 << 20;
+
+/**
+ * The bands a read of `ranges` is decoded in, or undefined for one small
+ * enough to decode at once. They cut the first dimension that has more than
+ * one entry, so each is a stretch of the output on its own, and they end on
+ * chunk borders: a chunk shared by two bands would be decoded twice.
+ */
+export const decodeBands = (
+	ranges: DimensionRange[],
+	chunks: number[],
+	maxValues = DECODE_BAND_VALUES
+): { dimension: number; extent: number; ranges: DimensionRange[] } | undefined => {
+	const lengths = ranges.map((range) => range.end - range.start);
+	const size = lengths.reduce((count, length) => count * length, 1);
+	const dimension = lengths.findIndex((length) => length > 1);
+	if (dimension < 0 || size <= maxValues) return undefined;
+
+	const { start, end } = ranges[dimension];
+	const chunk = Math.max(1, chunks[dimension] ?? 1);
+	const perEntry = size / lengths[dimension];
+	// Whole chunks, as many as fit the limit, and at least one
+	const step = Math.max(1, Math.floor(maxValues / perEntry / chunk)) * chunk;
+	const bands: DimensionRange[] = [];
+	for (let from = start; from < end;) {
+		// Chunk borders count from the start of the file's dimension
+		const to = Math.min(end, Math.floor(from / chunk) * chunk + step);
+		bands.push({ start: from, end: to });
+		from = to;
+	}
+	return bands.length > 1 ? { dimension, extent: lengths[dimension], ranges: bands } : undefined;
+};
+
+/**
+ * Resolves in a task of its own, after the page had the chance to draw. A
+ * message rather than a timer: timers are held back in a background tab and
+ * clamped when they follow each other.
+ */
+const nextTask = (): Promise<void> =>
+	new Promise((resolve) => {
+		const { port1, port2 } = new MessageChannel();
+		port1.onmessage = () => {
+			port1.close();
+			resolve();
+		};
+		port2.postMessage(null);
+	});
+
 const chunkRuns = (
 	runs: DimensionRange[],
 	range: DimensionRange,
