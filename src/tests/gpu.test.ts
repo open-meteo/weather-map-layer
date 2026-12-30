@@ -1,4 +1,5 @@
 import { buildArrowAnchors } from '../gpu/arrows';
+import { BlendClock } from '../gpu/blend-clock';
 import { LUT_SIZE, buildColorLut } from '../gpu/color-lut';
 import { downsampleVectorGrid } from '../gpu/downsample';
 import { computeGridUniforms } from '../gpu/grid-uniforms';
@@ -602,5 +603,35 @@ describe('gpu upload copy', () => {
 	it('fills what lies past the end of the array, as the tail of a packed texture does', () => {
 		expect(copy([1, 2, 3], 1, 4)).toEqual([2, 3, missing, missing]);
 		expect(copy([1, 2, 3], 5, 2)).toEqual([missing, missing]);
+	});
+});
+
+describe('gpu blend clock', () => {
+	it('runs from 0 to 1 over the duration it was started with', () => {
+		const clock = new BlendClock();
+		clock.start(400, 1000);
+		expect(clock.progress(1000)).toBe(0);
+		expect(clock.progress(1100)).toBe(0.25);
+		expect(clock.progress(1400)).toBe(1);
+		expect(clock.progress(5000)).toBe(1);
+	});
+
+	it('is at its end before any blend has started, and for one without a duration', () => {
+		const clock = new BlendClock();
+		expect(clock.progress(123)).toBe(1);
+		clock.start(0, 1000);
+		expect(clock.progress(1000)).toBe(1);
+	});
+
+	it('keeps a blend that has ended closed when the next one gets longer', () => {
+		// An animation on hourly steps restarts its loop with a longer blend: the
+		// duration of the layer changes right before the commit, 350 ms into a
+		// blend of 350 ms
+		const clock = new BlendClock();
+		clock.start(350, 1000);
+		expect(clock.progress(1350)).toBe(1);
+		clock.start(500, 1350);
+		expect(clock.progress(1350)).toBe(0);
+		expect(clock.progress(1600)).toBe(0.5);
 	});
 });

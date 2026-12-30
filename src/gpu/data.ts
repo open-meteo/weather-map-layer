@@ -11,13 +11,25 @@ import { ensureData, getOrCreateState, getProtocolInstance } from '../om-protoco
 import { parseRequest } from '../utils/parse-request';
 import { normalizeUrl } from '../utils/parse-url';
 
-import type { Data, DimensionRange, Domain, OmProtocolSettings, ParsedRequest } from '../types';
+import type {
+	Bounds,
+	Data,
+	DimensionRange,
+	Domain,
+	OmProtocolSettings,
+	ParsedRequest
+} from '../types';
 
 export interface LoadedOmData {
 	request: ParsedRequest;
 	domain: Domain;
 	data: Data;
 	ranges: DimensionRange[];
+	/**
+	 * The view the data was read for, which can be a larger one than the
+	 * request's (see getOrCreateState); undefined for the whole grid.
+	 */
+	bounds: Bounds | undefined;
 }
 
 /**
@@ -59,6 +71,7 @@ export const loadOmUrl = async (
 		request,
 		domain: request.dataOptions.domain as Domain,
 		data,
-		ranges: state.ranges
+		ranges: state.ranges,
+		bounds: state.dataOptions.bounds
 	};
 };

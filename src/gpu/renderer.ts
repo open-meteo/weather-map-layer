@@ -42,7 +42,7 @@ import {
 } from './terrain-elevation';
 import type { GpuElevationMap } from './terrain-elevation';
 
-import type { Bounds, InterpolationMethod, RenderableColorScale } from '../types';
+import type { Bounds, DimensionRange, InterpolationMethod, RenderableColorScale } from '../types';
 
 interface ProgramInfo {
 	program: WebGLProgram;
@@ -118,9 +118,18 @@ interface GpuClipMask {
 }
 
 /**
- * A cached R32F value texture, keyed by its source array's identity. Holds no
- * reference to the array, so the cache never keeps one alive.
+ * What the data of a value texture is, for a texture that is kept when its
+ * data leaves memory: enough to draw it again without reading that data.
  */
+export interface TextureSource {
+	/** The ranges of the grid the values cover. */
+	ranges: DimensionRange[];
+	/** The view the data was read for; undefined for the whole grid. */
+	bounds: Bounds | undefined;
+	/** Storage scale factor of the values (see `Data.scaleFactor`). */
+	scaleFactor: number | undefined;
+}
+
 /**
  * `count` values of `values` from `start` on into `target`, with the missing
  * value sentinel in place of every non-finite one and of what lies past the
@@ -145,6 +154,10 @@ export const copyForUpload = (
 	if (present < count) target.fill(MISSING_SENTINEL, present, count);
 };
 
+/**
+ * A cached R32F value texture, keyed by its source array's identity. Holds no
+ * reference to the array, so the cache never keeps one alive.
+ */
 interface ValueTextureEntry {
 	texture: WebGLTexture;
 	nx: number;
@@ -154,6 +167,8 @@ interface ValueTextureEntry {
 	height: number;
 	bytes: number;
 	label?: string;
+	/** Set on a texture that outlives its data array (see keepValueTexture). */
+	source?: TextureSource;
 	/** Texture rows uploaded so far; below height while a chunked warm is streaming. */
 	uploadedRows: number;
 	/** The streaming warm in flight, if any (see warmValueTexture). */
@@ -456,6 +471,48 @@ export class WeatherGpuRenderer {
 		this.residentTextures.delete(entry);
 		this.residentTextures.add(entry);
 		return entry;
+	}
+
+	/** Whether the texture of a data array is resident, without counting as a use of it. */
+	hasValueTexture(values: Float32Array): boolean {
+		const entry = this.valueTextures.get(values);
+		return entry !== undefined && this.residentTextures.has(entry);
+	}
+
+	/**
+	 * Keep the texture of `values` when the array is collected, until the
+	 * budget evicts it: the data behind `label` can be read again at any time,
+	 * and with it the same texture would only be uploaded once more. A host
+	 * stepping through time keeps few decoded fields in memory; this lets the
+	 * steps it comes back to draw from the GPU's copy instead (see
+	 * adoptValueTexture).
+	 */
+	keepValueTexture(values: Float32Array, source: TextureSource): void {
+		const entry = this.valueTextures.get(values);
+		if (!entry || !entry.label || !this.residentTextures.has(entry)) return;
+		entry.source = source;
+		this.textureFinalizer.unregister(entry);
+	}
+
+	/**
+	 * The texture kept for `label`, if it is resident, complete and `accept`s
+	 * its source: a stand-in for the data array, which every texture lookup
+	 * takes in its place, with what the texture holds. The stand-in is empty:
+	 * the values themselves are on the GPU only.
+	 */
+	adoptValueTexture(
+		label: string,
+		accept: (source: TextureSource) => boolean
+	): { values: Float32Array; source: TextureSource } | undefined {
+		const entry = this.textureLabels.get(label);
+		if (!entry?.source || !this.residentTextures.has(entry)) return undefined;
+		if (entry.uploadedRows < entry.height || !accept(entry.source)) return undefined;
+		const values = new Float32Array(0);
+		this.valueTextures.set(values, entry);
+		// Re-insert to keep insertion order as LRU order
+		this.residentTextures.delete(entry);
+		this.residentTextures.add(entry);
+		return { values, source: entry.source };
 	}
 
 	/** Upload (or reuse) the R32F value texture for a data array. */
