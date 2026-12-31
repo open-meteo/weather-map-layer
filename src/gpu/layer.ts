@@ -341,6 +341,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		| undefined;
 	/** Wind variables for the advected temporal blend, tried in order (setAdvection). */
 	private advectVariables: string[] = [];
+	/** Share of the wind's way the blend carries a field along (setAdvection). */
+	private advectShare = 1;
 	/** `domain|variable` of the winds a domain turned out not to have. */
 	private advectUnavailable = new Set<string>();
 	private blend = new BlendClock();
@@ -1154,9 +1156,16 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	 * of the cloud, not the wind at the ground. Applies from the next URL on.
 	 * A seamless composite reads the wind of every sub-domain it draws. The
 	 * mesh of a native ICON grid takes the drift from the lattice of its grid.
+	 *
+	 * `share` is how much of the wind's way the field is carried, 1 by default.
+	 * Cloud and rain belong to a weather system that moves slower than the air
+	 * blowing through it: carried the whole way, high cloud under a jet runs
+	 * twice as far as it really does, and the blend shows it once where it
+	 * will be at the end of the step and once where it started.
 	 */
-	setAdvection(variables: string[] | undefined): void {
+	setAdvection(variables: string[] | undefined, share = 1): void {
 		this.advectVariables = variables ? [...variables] : [];
+		this.advectShare = share;
 		this.map?.triggerRepaint();
 	}
 
@@ -1176,7 +1185,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		if (mix >= 1 || fromMs === undefined || toMs === undefined) return undefined;
 		const seconds = (toMs - fromMs) / 1000;
 		if (seconds === 0 || Math.abs(seconds) > 6 * 3600) return undefined;
-		const degreesPerMps = seconds / 111_320;
+		const degreesPerMps = (this.advectShare * seconds) / 111_320;
 		return { sincePrevious: mix * degreesPerMps, untilNext: (1 - mix) * degreesPerMps };
 	}
 
