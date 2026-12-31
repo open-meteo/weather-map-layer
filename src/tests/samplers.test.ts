@@ -1,11 +1,12 @@
 import type { GridInterface } from '../grids/interface';
+import { RegularGrid } from '../grids/regular';
 import { type GridPointSource, generateGridPoints } from '../utils/grid-points';
 import { createSamplers, renderTileLayers } from '../utils/samplers';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader, PbfWriter } from 'pbf';
 import { describe, expect, it } from 'vitest';
 
-import type { Domain, GridData, LayerRenderData } from '../types';
+import type { Bounds, Domain, GridData, LayerRenderData } from '../types';
 
 // Two regular grids: a fine 11×11 one spanning [-5,5]² whose data is only valid
 // in the central 5×5 block (lon/lat -2..2, the rest NaN like a reprojected
@@ -162,6 +163,40 @@ describe('generateGridPoints across seamless layers', () => {
 		// Fine point (100) plus the uncovered coarse point (50); the coarse point that
 		// coincides with the fine domain is masked out.
 		expect(values).toEqual([50, 100]);
+	});
+});
+
+describe('generateGridPoints with a clipping box', () => {
+	// Tile 0/0/0 of the 10° global grid, whose values are the node indices
+	const clippedNodes = (bounds: Bounds) => {
+		const pbf = new PbfWriter();
+		const source = {
+			grid: new RegularGrid(globalGridData),
+			values: Float32Array.from({ length: 36 * 18 }, (_, i) => i)
+		};
+		generateGridPoints(pbf, [source], 0, 0, 0, { bounds, fillRule: 'nonzero' });
+		const layer = new VectorTile(new PbfReader(pbf.finish())).layers['grid'];
+		return Array.from({ length: layer?.length ?? 0 }, (_, i) => {
+			const index = layer.feature(i).properties.value as number;
+			return [-180 + 10 * (index % 36), -90 + 10 * Math.floor(index / 36)];
+		});
+	};
+
+	it('draws only the points inside the box on a global grid', () => {
+		expect(clippedNodes([-5, 45, 15, 65])).toEqual([
+			[0, 50],
+			[10, 50],
+			[0, 60],
+			[10, 60]
+		]);
+	});
+
+	it('draws both sides of a box across the antimeridian', () => {
+		expect(clippedNodes([165, -5, -165, 5])).toEqual([
+			[-180, 0],
+			[-170, 0],
+			[170, 0]
+		]);
 	});
 });
 
