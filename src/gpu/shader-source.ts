@@ -513,6 +513,13 @@ bool isMissing(float v) {
 	return !(abs(v) < MISSING_THRESHOLD);
 }
 
+// Set while the advected blend reads a field away from the pixel it draws: a
+// sample the wind carries past the edge of a grid is then read at that edge.
+// Left missing, it would send the pixel back to the blend in place for as
+// long as the sample is outside, and a band along the border of a regional
+// model would jump between the two all through the blend.
+bool g_stayOnGrid = false;
+
 // Rectangular-grid metadata shared by the interpolators (regular + projected).
 struct GridMeta {
 	ivec2 n;
@@ -1050,6 +1057,11 @@ Cell locate${i}(float lat, float lon) {
 	float x = (p.x - ${u.origin}.x) / ${u.delta}.x;
 	float y = (p.y - ${u.origin}.y) / ${u.delta}.y;
 
+	if (g_stayOnGrid) {
+		// short of the last node, where the interpolators run out of neighbours
+		x = clamp(x, 0.0, float(${u.n}.x) - 1.001);
+		y = clamp(y, 0.0, float(${u.n}.y) - 1.001);
+	}
 	if (x < 0.0 || x >= float(${u.n}.x) || y < 0.0 || y >= float(${u.n}.y)) return c;
 
 	float xFloor = floor(x);
@@ -1076,6 +1088,11 @@ Cell locate${i}(float lat, float lon) {
 	float xRaw = (lon - ${u.origin}.x) / ${u.delta}.x;
 	float yRaw = (lat - ${u.origin}.y) / ${u.delta}.y;
 
+	if (g_stayOnGrid) {
+		// short of the last node, where the interpolators run out of neighbours
+		yRaw = clamp(yRaw, 0.0, float(${u.n}.y) - 1.001);
+		if (${u.flags}.x == 0) xRaw = clamp(xRaw, 0.0, float(${u.n}.x) - 1.001);
+	}
 	if (yRaw < 0.0 || yRaw >= float(${u.n}.y)) return c;
 	if (${u.flags}.x == 0 && (xRaw < 0.0 || xRaw >= float(${u.n}.x))) return c;
 	// Wrap grids fold by their period in steps (nx + 1 on ICON, whose seam
@@ -1302,10 +1319,12 @@ export const fragmentSource = (spec: FragmentShaderSpec): string => {
 		if (!isMissing(wind.x)) {
 			// degrees of longitude per degree of latitude; the poles are left alone
 			float narrowing = max(cos(radians(lat)), 0.2);
+			g_stayOnGrid = true;
 			float vUp = blendedValue(
 				lat - wind.y * u_advect.x, lon - wind.x * u_advect.x / narrowing${prevArgs});
 			float vDown = blendedValue(
 				lat + wind.y * u_advect.y, lon + wind.x * u_advect.y / narrowing${currentArgs});
+			g_stayOnGrid = false;
 			if (!isMissing(vUp) && !isMissing(vDown)) {
 				vPrev = vUp;
 				value = vDown;
@@ -1322,10 +1341,12 @@ export const fragmentSource = (spec: FragmentShaderSpec): string => {
 		vec2 wind = sampleVector${LATTICE}(u_latticeWindMagnitude, u_latticeWindDirection, lat, lon);
 		if (!isMissing(value) && !isMissing(wind.x)) {
 			float narrowing = max(cos(radians(lat)), 0.2);
+			g_stayOnGrid = true;
 			float vUp = sampleValue${LATTICE}(
 				u_latticePrev, lat - wind.y * u_advect.x, lon - wind.x * u_advect.x / narrowing);
 			float vDown = sampleValue${LATTICE}(
 				u_latticeValues, lat + wind.y * u_advect.y, lon + wind.x * u_advect.y / narrowing);
+			g_stayOnGrid = false;
 			float hereFrom = sampleValue${LATTICE}(u_latticePrev, lat, lon);
 			float hereTo = sampleValue${LATTICE}(u_latticeValues, lat, lon);
 			if (!isMissing(vUp) && !isMissing(vDown) && !isMissing(hereFrom) && !isMissing(hereTo)) {
