@@ -1,6 +1,7 @@
 import { GridInterface } from '../grids';
 import { PbfWriter } from 'pbf';
 
+import { checkAgainstBounds } from './bounds';
 import { ResolvedClippingOptions, createClippingTester } from './clipping';
 import { VECTOR_TILE_EXTENT } from './constants';
 import { lat2tile, lon2tile, tile2lat } from './math';
@@ -70,12 +71,15 @@ export const generateGridPoints = (
 
 	const clippingBounds = clippingOptions?.bounds;
 
-	// Intersect tile bounds with clippingBounds when defined.
+	// Intersect tile bounds with clippingBounds when defined. A box across the
+	// antimeridian (west past east) is two longitude spans, so it only narrows
+	// the latitudes here; the test per point below does the rest.
+	const clipCrosses = clippingBounds !== undefined && clippingBounds[0] > clippingBounds[2];
 	const iterBounds: Bounds = clippingBounds
 		? [
-				Math.max(tileBounds[0], clippingBounds[0]),
+				clipCrosses ? tileBounds[0] : Math.max(tileBounds[0], clippingBounds[0]),
 				Math.max(tileBounds[1], clippingBounds[1]),
-				Math.min(tileBounds[2], clippingBounds[2]),
+				clipCrosses ? tileBounds[2] : Math.min(tileBounds[2], clippingBounds[2]),
 				Math.min(tileBounds[3], clippingBounds[3])
 			]
 		: tileBounds;
@@ -108,6 +112,16 @@ export const generateGridPoints = (
 
 			const value = source.values[index];
 			if (isNaN(value)) return;
+
+			// `iterBounds` only limits the iteration: a grid may visit points outside
+			// of it, and one spanning the globe visits its rows in full.
+			if (
+				clippingBounds &&
+				(checkAgainstBounds(lat, clippingBounds[1], clippingBounds[3]) ||
+					checkAgainstBounds(lon, clippingBounds[0], clippingBounds[2]))
+			) {
+				return;
+			}
 
 			if (isInsideClip && !isInsideClip(lon, lat)) {
 				return;
