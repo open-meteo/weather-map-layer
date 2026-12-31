@@ -116,9 +116,11 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   flow, and the contour lines with them. The host names the wind variables to
   try, in order (the flow at the height of the cloud, e.g. the 700 hPa wind
   for rain); the first one the domain has is read from the same file on the
-  same crop, and a domain with none keeps the plain blend. Steps of up to six
-  hours. A seamless composite reads the wind of every sub-domain it draws
-  and drifts as one where all of them have it. The mesh of a native ICON
+  same crop, and a domain with none keeps the plain blend. A second argument
+  sets the share of the wind's way the field is carried: weather systems move
+  slower than the air blowing through them. Steps of up to six hours. A
+  seamless composite reads the wind of every sub-domain it draws and drifts
+  as one where all of them have it. The mesh of a native ICON
   grid cannot be read away from its own points: it draws its blend in place
   and adds what the drift changes about it, read from the lattice of the
   grid, which is nothing at either end of the blend.
