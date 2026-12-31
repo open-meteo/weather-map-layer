@@ -49,19 +49,36 @@ export const sharedPolygonsRing = (sp: SharedPolygons, i: number): number[][] =>
 };
 
 /**
+ * True inside a lon/lat box, its edges included. A box whose west lies past
+ * its east crosses the antimeridian: [west..180] ∪ [-180..east].
+ */
+const insideBox = (lon: number, lat: number, box: Bounds): boolean => {
+	const [minLon, minLat, maxLon, maxLat] = box;
+	if (lat < minLat || lat > maxLat) return false;
+	return minLon <= maxLon ? lon >= minLon && lon <= maxLon : lon >= minLon || lon <= maxLon;
+};
+
+/**
  * Creates a reusable point-in-clipping tester from resolved clipping options.
  * Pre-computes the wrapped polygon arrays and bounds so the hot loop only
  * does an O(1) bounds check followed by the point-in-polygon raycast when
  * actually needed.
  *
- * Returns `undefined` when there are no polygon constraints — callers can
- * skip the test entirely.
+ * A box without polygons is tested on its own: the raster ends at the box
+ * either way, and the arrows, contour lines and grid points drawn over it
+ * have to end there as well.
+ *
+ * Returns `undefined` when there is neither a polygon nor a box, so callers
+ * can skip the test entirely.
  */
 export const createClippingTester = (
 	clippingOptions: ResolvedClippingOptions | undefined
 ): ((lon: number, lat: number) => boolean) | undefined => {
+	const bounds = clippingOptions?.bounds;
 	const sp = clippingOptions?.polygons;
-	if (!sp || sp.polygonOffsets.length <= 1) return undefined;
+	if (!sp || sp.polygonOffsets.length <= 1) {
+		return bounds ? (lon, lat) => insideBox(lon, lat, bounds) : undefined;
+	}
 
 	// Project polygon vertices to Mercator space
 	const polygons: number[][][][] = [];
@@ -77,9 +94,6 @@ export const createClippingTester = (
 		polygons.push(rings);
 	}
 
-	// Pre-extract bounds for a fast AABB rejection (O(1) per point).
-	const bounds = clippingOptions?.bounds;
-
 	// Reusable point array to avoid allocating [lon, lat] per call.
 	const point: [number, number] = [0, 0];
 
@@ -87,17 +101,7 @@ export const createClippingTester = (
 
 	return (lon: number, lat: number): boolean => {
 		// Fast bounds rejection (geographic coordinates are fine here)
-		if (bounds) {
-			const [minLon, minLat, maxLon, maxLat] = bounds;
-			if (lat < minLat || lat > maxLat) return false;
-			// Handle dateline-crossing bounds (minLon > maxLon):
-			// valid range is [minLon..180] ∪ [-180..maxLon].
-			if (minLon <= maxLon) {
-				if (lon < minLon || lon > maxLon) return false;
-			} else {
-				if (lon > maxLon && lon < minLon) return false;
-			}
-		}
+		if (bounds && !insideBox(lon, lat, bounds)) return false;
 
 		// Project the test point to the same Mercator space as the polygon
 		point[0] = lon2tile(lon, 0);

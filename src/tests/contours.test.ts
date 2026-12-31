@@ -1,3 +1,4 @@
+import { type ResolvedClippingOptions, resolveClippingOptions } from '../utils/clipping';
 import { VECTOR_TILE_EXTENT } from '../utils/constants';
 import { generateContours } from '../utils/contours';
 import { tile2lon } from '../utils/math';
@@ -18,10 +19,11 @@ const contoursOf = (
 	z: number,
 	intervals: number[],
 	// cells far smaller than the lattice of these tiles: sampled fine and smoothed
-	cellDegrees = 0.01
+	cellDegrees = 0.01,
+	clippingOptions?: ResolvedClippingOptions
 ): Line[] => {
 	const pbf = new PbfWriter();
-	generateContours(pbf, sampleValue, x, y, z, cellDegrees, intervals, undefined);
+	generateContours(pbf, sampleValue, x, y, z, cellDegrees, intervals, clippingOptions);
 	const layer = new VectorTile(new PbfReader(pbf.finish())).layers.contours;
 	const lines: Line[] = [];
 	for (let i = 0; i < (layer?.length ?? 0); i++) {
@@ -113,5 +115,26 @@ describe('generateContours', () => {
 		for (const line of lines) {
 			for (const point of line.points) expect(point.x).toBeLessThan(edge + 40);
 		}
+	});
+
+	it('ends the lines at a clipping box without polygons', () => {
+		// Isolines along the parallels of tile 2/1/1 (90°W to 0°, the equator to 66.5°N)
+		const clippingOptions = resolveClippingOptions({ bounds: [-60, 15, -30, 45] });
+		const lines = contoursOf((lat) => lat, 1, 1, 2, [10], 0.01, clippingOptions);
+		const tileX = (lon: number): number =>
+			((lon - tile2lon(1, 2)) / (tile2lon(2, 2) - tile2lon(1, 2))) * VECTOR_TILE_EXTENT;
+		// the parallels inside the box, and none of those north and south of it
+		expect([...new Set(lines.map((line) => line.value))].sort()).toEqual([20, 30, 40]);
+		for (const line of lines) {
+			for (const point of line.points) {
+				expect(point.x).toBeGreaterThan(tileX(-60) - 40);
+				expect(point.x).toBeLessThan(tileX(-30) + 40);
+			}
+		}
+		// without the box they run from one edge of the tile to the other
+		const unclipped = contoursOf((lat) => lat, 1, 1, 2, [10]);
+		expect(
+			Math.min(...unclipped.flatMap((line) => line.points.map((point) => point.x)))
+		).toBeLessThan(tileX(-80));
 	});
 });
