@@ -54,6 +54,10 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
 - **prepareUrl/commit**: the load resolves to a commit callback so a host can
   prepare several layers and commit them in the same frame; `setUrl` is
   prepare + immediate commit. `drawRaster: false` gives an overlay-only layer.
+- **warmUrl**: brings the values of a URL onto the GPU without showing them,
+  while the texture budget has room. A host that prefetches time steps lets
+  them wait as textures; it leaves a load in flight alone, so it can run
+  beside an animation. Not for seamless composites and native ICON grids.
 
 ## Features
 

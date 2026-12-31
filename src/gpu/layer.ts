@@ -560,6 +560,45 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	}
 
 	/**
+	 * Brings the values of a URL onto the GPU without showing them, where the
+	 * texture budget has room for them beside what it holds. For a host that
+	 * prefetches time steps: they wait as textures, and showing one of them
+	 * later takes no upload, and no read or decoding either while the layer
+	 * draws from the texture alone (see keptFrameData). Unlike prepareUrl it
+	 * leaves a load in flight alone, so it can run beside an animation.
+	 *
+	 * Resolves true when the texture is there afterwards. False without room,
+	 * which tells the host to stop asking, and for what has no texture of its
+	 * own to keep: a seamless composite, and a native ICON grid, which draws
+	 * from fields derived from its values.
+	 */
+	async warmUrl(omUrl: string, signal?: AbortSignal): Promise<boolean> {
+		const renderer = this.renderer;
+		if (!renderer) return false;
+		const url = await normalizeUrl(omUrl, this.settings.domainOptions);
+		const request = parseRequest(url, this.settings);
+		const { domain } = request.dataOptions;
+		if (isSeamlessDomain(domain) || domain.grid.type === 'latband') return false;
+		if (renderer.hasTextureForLabel(request.fileAndVariableKey)) return true;
+
+		const loaded = await loadOmUrl(omUrl, this.settings, signal);
+		const values = loaded.data.values;
+		// The layer may have left the map while the data loaded
+		if (!values || this.renderer !== renderer) return false;
+		const { bytes, budgetBytes } = renderer.getMemoryUsage();
+		if (bytes + values.byteLength > budgetBytes) return false;
+
+		const g = computeGridUniforms(loaded.domain.grid, loaded.ranges);
+		await renderer.warmValueTexture(values, g.nx, g.ny, request.fileAndVariableKey);
+		renderer.keepValueTexture(values, {
+			ranges: loaded.ranges,
+			bounds: loaded.bounds,
+			scaleFactor: loaded.data.scaleFactor
+		});
+		return true;
+	}
+
+	/**
 	 * Holds the layer between two timesteps: every pixel shows the data values
 	 * of `fromUrl` and `toUrl` mixed by `factor` (0 = `fromUrl`, 1 = `toUrl`)
 	 * until the next setUrl/setUrlPair. Both URLs must be the same variable on
