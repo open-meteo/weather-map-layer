@@ -1078,13 +1078,19 @@ Cell locate${i}(float lat, float lon) {
 
 	if (yRaw < 0.0 || yRaw >= float(${u.n}.y)) return c;
 	if (${u.flags}.x == 0 && (xRaw < 0.0 || xRaw >= float(${u.n}.x))) return c;
-	// Wrap grids: longitudes just west of the origin (e.g. the half-block
-	// shifted origin of the downsampled contour grid) land at negative xRaw;
-	// they fold by the grid's period in steps (nx + 1 on ICON, whose seam
-	// cell is double width). Only that side folds: xRaw at or past nx is the
-	// second half of the seam cell and keeps interpolating towards column 0
-	// instead of restarting at it.
-	if (${u.flags}.x == 1 && xRaw < 0.0) xRaw += 360.0 / abs(${u.delta}.x);
+	// Wrap grids fold by their period in steps (nx + 1 on ICON, whose seam
+	// cell is double width). Longitudes just west of the origin (e.g. the
+	// half-block shifted origin of the downsampled contour grid) land at
+	// negative xRaw. A longitude a whole period past the origin belongs to a
+	// sample the wind's drift carried across the seam, and continues at
+	// column 0: left where it is, it would extrapolate from the last column.
+	// xRaw from nx up to the period is the second half of the seam cell and
+	// keeps interpolating towards column 0 instead of restarting at it.
+	if (${u.flags}.x == 1) {
+		float period = 360.0 / abs(${u.delta}.x);
+		if (xRaw < 0.0) xRaw += period;
+		else if (xRaw >= period) xRaw -= period;
+	}
 
 	float yFloor = floor(yRaw);
 	c.y = int(yFloor);
