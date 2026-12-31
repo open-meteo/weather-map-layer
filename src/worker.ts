@@ -7,7 +7,7 @@ import { generateContours, gridCellDegrees } from './utils/contours';
 import { generateGridPoints } from './utils/grid-points';
 import { halfQuantum, tile2lat, tile2lon } from './utils/math';
 import { createSamplers, renderTileLayers } from './utils/samplers';
-import { makeColorSampler } from './utils/styling';
+import { makeColorSampler, makePixelSampler } from './utils/styling';
 import { generateWindBarbs } from './utils/wind-barbs';
 
 import { GridFactory } from './grids/index';
@@ -74,14 +74,19 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 		// Specialise the colour lookup to this tile's scale once, hoisting the
 		// per-pixel `switch` and the rgba index division out of the inner loop.
 		const sampleColor = makeColorSampler(colorScale, colorBlend);
+		// Hard colour bands are written a whole pixel at a time (see
+		// `makePixelSampler`). A blended colour is worked out for every pixel
+		// anyway, and is written channel by channel.
+		const samplePixel = colorBlend ? undefined : makePixelSampler(colorScale);
+		const rgbaPixels = new Uint32Array(rgba.buffer);
 
-		// Grids that rasterise their native cells forward (ICON) fill the whole
-		// tile in one call: far faster than the per-pixel search below, with
-		// exact cell boundaries. A composite of such grids is merged from its
-		// layers' rasters, finest-first like the samplers; any other composite
-		// goes point by point through them. The raster holds raw values, so the
-		// threshold offset the samplers apply (see `sampleThresholdValue`) is
-		// added per pixel here, with the step of the layer the pixel came from.
+		// Grids with a path for whole tiles (GridInterface.renderTile) fill the
+		// tile in one call, far faster than sampling it pixel by pixel below. A
+		// composite of such grids is merged from its layers' rasters,
+		// finest-first like the samplers; any other composite goes point by
+		// point through them. The raster holds raw values, so the threshold
+		// offset the samplers apply (see `sampleThresholdValue`) is added per
+		// pixel here, with the step of the layer the pixel came from.
 		const halfQuanta = layers.map((layer) => halfQuantum(layer.data.scaleFactor));
 		const tile = renderTileLayers(gridSources, x, y, z, tileSize, interpolation);
 
@@ -116,7 +121,10 @@ self.onmessage = async (message: MessageEvent<WorkerRequest>): Promise<void> => 
 					? tile.values[ind] + halfQuanta[tile.layer ? tile.layer[ind] : tile.only]
 					: sampleThresholdValue(lat, lon);
 
-				if (isFinite(px)) {
+				if (!isFinite(px)) continue;
+				if (samplePixel) {
+					rgbaPixels[ind] = samplePixel(px);
+				} else {
 					const color = sampleColor(px, colorOut);
 					rgba[4 * ind] = color[0];
 					rgba[4 * ind + 1] = color[1];

@@ -1,7 +1,10 @@
 const PI = Math.PI;
 
+// Rounds with `Math.floor(x + 0.5)`: every interpolated sample passes through
+// here, and `Math.round` takes several times as long in V8. The two only part
+// on the sign of a zero.
 export const roundWithPrecision = (value: number, precision: number = 1_000_000): number => {
-	return Math.round((value + Number.EPSILON) * precision) / precision;
+	return Math.floor((value + Number.EPSILON) * precision + 0.5) / precision;
 };
 
 /**

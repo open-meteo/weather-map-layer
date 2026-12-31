@@ -35,6 +35,30 @@ export const bilinearNaNAware = (
 	xfUpper: number,
 	yFraction: number
 ): number => {
+	// Nearly every sample has its four corners, which a finite sum tells in one
+	// test. Only their case is handled here, so that the function stays small
+	// enough for the engine to inline into a loop over pixels: a function it
+	// has to call is handed every number as an object on the heap.
+	if (isFinite(p0 + p1 + p2 + p3)) {
+		const w0 = (1 - xfLower) * (1 - yFraction);
+		const w1 = xfLower * (1 - yFraction);
+		const w2 = (1 - xfUpper) * yFraction;
+		const w3 = xfUpper * yFraction;
+		return roundWithPrecision(p0 * w0 + p1 * w1 + p2 * w2 + p3 * w3);
+	}
+	return bilinearAroundMissing(p0, p1, p2, p3, xfLower, xfUpper, yFraction);
+};
+
+/** `bilinearNaNAware` for a sample that may lack corners. */
+const bilinearAroundMissing = (
+	p0: number,
+	p1: number,
+	p2: number,
+	p3: number,
+	xfLower: number,
+	xfUpper: number,
+	yFraction: number
+): number => {
 	const w0 = (1 - xfLower) * (1 - yFraction);
 	const w1 = xfLower * (1 - yFraction);
 	const w2 = (1 - xfUpper) * yFraction;

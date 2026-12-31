@@ -36,6 +36,27 @@ export function createProjection(opts: ProjectionData): Projection {
 export interface Projection {
 	forward(latitude: number, longitude: number): [x: number, y: number];
 	reverse(x: number, y: number): [latitude: number, longitude: number];
+
+	/**
+	 * `forward` in three steps, for the points of a lattice of latitudes and
+	 * longitudes such as the pixel centres of a mercator tile: the part of the
+	 * projection that only depends on the latitude, the part that only depends
+	 * on the longitude, and what combines the two into a position. The first
+	 * two each write two numbers to `out` from index `at` on, once per row and
+	 * per column of the lattice. `forwardTerms` takes the four and writes x and
+	 * y to `out`, which leaves a point with little or no trigonometry. The
+	 * steps repeat the arithmetic of `forward` operation by operation, so both
+	 * give the same position to the last bit.
+	 */
+	latitudeTerms(latitude: number, out: Float64Array, at: number): void;
+	longitudeTerms(longitude: number, out: Float64Array, at: number): void;
+	forwardTerms(
+		latitudeTerm0: number,
+		latitudeTerm1: number,
+		longitudeTerm0: number,
+		longitudeTerm1: number,
+		out: Float64Array
+	): void;
 }
 
 export class MercatorProjection implements Projection {
@@ -43,6 +64,27 @@ export class MercatorProjection implements Projection {
 		const x = lon2tile(longitude, 0);
 		const y = lat2tile(latitude, 0);
 		return [x, y];
+	}
+
+	latitudeTerms(latitude: number, out: Float64Array, at: number): void {
+		out[at] = lat2tile(latitude, 0);
+		out[at + 1] = 0;
+	}
+
+	longitudeTerms(longitude: number, out: Float64Array, at: number): void {
+		out[at] = lon2tile(longitude, 0);
+		out[at + 1] = 0;
+	}
+
+	forwardTerms(
+		y: number,
+		_latitudeTerm1: number,
+		x: number,
+		_longitudeTerm1: number,
+		out: Float64Array
+	): void {
+		out[0] = x;
+		out[1] = y;
 	}
 
 	reverse(x: number, y: number): [latitude: number, longitude: number] {
@@ -87,6 +129,37 @@ export class RotatedLatLonProjection implements Projection {
 		const y = -1 * radiansToDegrees(Math.asin(z2));
 
 		return [x, y];
+	}
+
+	latitudeTerms(latitude: number, out: Float64Array, at: number): void {
+		const lat = degreesToRadians(latitude);
+		out[at] = Math.cos(lat);
+		out[at + 1] = Math.sin(lat);
+	}
+
+	longitudeTerms(longitude: number, out: Float64Array, at: number): void {
+		const lon = degreesToRadians(longitude);
+		out[at] = Math.cos(lon);
+		out[at + 1] = Math.sin(lon);
+	}
+
+	forwardTerms(
+		cosLat: number,
+		sinLat: number,
+		cosLon: number,
+		sinLon: number,
+		out: Float64Array
+	): void {
+		const x1 = cosLon * cosLat;
+		const y1 = sinLon * cosLat;
+		const z1 = sinLat;
+
+		const x2 = this.cosθ * this.cosϕ * x1 + this.cosθ * this.sinϕ * y1 + this.sinθ * z1;
+		const y2 = -this.sinϕ * x1 + this.cosϕ * y1;
+		const z2 = -this.sinθ * this.cosϕ * x1 - this.sinθ * this.sinϕ * y1 + this.cosθ * z1;
+
+		out[0] = -1 * radiansToDegrees(Math.atan2(y2, x2));
+		out[1] = -1 * radiansToDegrees(Math.asin(z2));
 	}
 
 	reverse(x: number, y: number): [latitude: number, longitude: number] {
@@ -154,6 +227,31 @@ export class LambertConformalConicProjection implements Projection {
 		return [x, y];
 	}
 
+	latitudeTerms(latitude: number, out: Float64Array, at: number): void {
+		const ϕ = degreesToRadians(latitude);
+		out[at] = this.F / Math.pow(Math.tan(Math.PI / 4 + ϕ / 2), this.n);
+		out[at + 1] = 0;
+	}
+
+	longitudeTerms(longitude: number, out: Float64Array, at: number): void {
+		const λ = degreesToRadians(longitude);
+		// If (λ - λ0) exceeds the range:±: 180°, 360° should be added or subtracted.
+		const θ = this.n * (λ - this.λ0);
+		out[at] = Math.sin(θ);
+		out[at + 1] = Math.cos(θ);
+	}
+
+	forwardTerms(
+		p: number,
+		_latitudeTerm1: number,
+		sinθ: number,
+		cosθ: number,
+		out: Float64Array
+	): void {
+		out[0] = this.R * p * sinθ;
+		out[1] = this.R * (this.ρ0 - p * cosθ);
+	}
+
 	reverse(x: number, y: number): [latitude: number, longitude: number] {
 		const x_scaled = x / this.R;
 		const y_scaled = y / this.R;
@@ -212,6 +310,25 @@ export class LambertAzimuthalEqualAreaProjection implements Projection {
 		return [x, y];
 	}
 
+	latitudeTerms(latitude: number, out: Float64Array, at: number): void {
+		const ϕ = degreesToRadians(latitude);
+		out[at] = Math.sin(ϕ);
+		out[at + 1] = Math.cos(ϕ);
+	}
+
+	longitudeTerms(longitude: number, out: Float64Array, at: number): void {
+		const λ = degreesToRadians(longitude);
+		out[at] = Math.sin(λ - this.λ0);
+		out[at + 1] = Math.cos(λ - this.λ0);
+	}
+
+	forwardTerms(sinϕ: number, cosϕ: number, sinΔλ: number, cosΔλ: number, out: Float64Array): void {
+		const k = Math.sqrt(2 / (1 + this.sinϕ1 * sinϕ + this.cosϕ1 * cosϕ * cosΔλ));
+
+		out[0] = this.R * k * cosϕ * sinΔλ;
+		out[1] = this.R * k * (this.cosϕ1 * sinϕ - this.sinϕ1 * cosϕ * cosΔλ);
+	}
+
 	reverse(x: number, y: number): [latitude: number, longitude: number] {
 		x = x / this.R;
 		y = y / this.R;
@@ -253,6 +370,24 @@ export class StereographicProjection implements Projection {
 		const x = k * Math.cos(ϕ) * Math.sin(λ - this.λ0);
 		const y = k * (this.cosϕ1 * Math.sin(ϕ) - this.sinϕ1 * Math.cos(ϕ) * Math.cos(λ - this.λ0));
 		return [x, y];
+	}
+
+	latitudeTerms(latitude: number, out: Float64Array, at: number): void {
+		const ϕ = degreesToRadians(latitude);
+		out[at] = Math.sin(ϕ);
+		out[at + 1] = Math.cos(ϕ);
+	}
+
+	longitudeTerms(longitude: number, out: Float64Array, at: number): void {
+		const λ = degreesToRadians(longitude);
+		out[at] = Math.sin(λ - this.λ0);
+		out[at + 1] = Math.cos(λ - this.λ0);
+	}
+
+	forwardTerms(sinϕ: number, cosϕ: number, sinΔλ: number, cosΔλ: number, out: Float64Array): void {
+		const k = (2 * this.R) / (1 + this.sinϕ1 * sinϕ + this.cosϕ1 * cosϕ * cosΔλ);
+		out[0] = k * cosϕ * sinΔλ;
+		out[1] = k * (this.cosϕ1 * sinϕ - this.sinϕ1 * cosϕ * cosΔλ);
 	}
 
 	reverse(x: number, y: number): [latitude: number, longitude: number] {

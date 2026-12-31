@@ -32,12 +32,13 @@ export interface GridInterface {
 	getCoveringRanges(south: number, west: number, north: number, east: number): DimensionRange[];
 
 	/**
-	 * Optional fast path: rasterise the grid's native cells directly into a
-	 * mercator tile (forward, cell → pixels) instead of sampling per pixel.
-	 * Returns a `tileSize²` row-major value buffer (NaN where uncovered). Grids
-	 * that implement it (the native ICON grids) render far faster and keep
-	 * exact cell boundaries; the worker falls back to per-pixel
-	 * `getInterpolatedValue` when it is absent.
+	 * Optional fast path: the values of a whole mercator tile in one call
+	 * instead of one sample per pixel. Returns a `tileSize²` row-major value
+	 * buffer (NaN where uncovered). A grid implements it where it has a cheaper
+	 * way to a whole tile than pixel by pixel, such as the native ICON grids,
+	 * which rasterise their cells forward (cell → pixels) and so keep exact cell
+	 * boundaries. The worker falls back to per-pixel `getInterpolatedValue`
+	 * when it is absent.
 	 */
 	renderTile?(
 		values: Float32Array,
@@ -46,7 +47,7 @@ export interface GridInterface {
 		z: number,
 		tileSize: number,
 		method: InterpolationMethod
-	): Float32Array;
+	): Float32Array | Float64Array;
 
 	/**
 	 * Returns the grid's outline as a closed `[lon, lat]` ring (first point repeated

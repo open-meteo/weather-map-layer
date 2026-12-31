@@ -1,4 +1,5 @@
 import { GaussianGrid } from '../grids/gaussian';
+import { tile2lat, tile2lon } from '../utils/math';
 import { describe, expect, test } from 'vitest';
 
 import type { GaussianGridData, InterpolationMethod } from '../types';
@@ -99,5 +100,162 @@ describe('GaussianGrid interpolation', () => {
 			expect(v).toBeGreaterThanOrEqual(-1 - 1e-6);
 			expect(v).toBeLessThanOrEqual(1 + 1e-6);
 		}
+	});
+});
+
+describe('GaussianGrid sampling', () => {
+	// A field with a slope in both directions and a few nodes without data
+	const sloped = (grid: GaussianGrid): Float32Array => {
+		const values = fill(grid, (lat, lon) => Math.round(20 * (lat / 9 + Math.sin(lon / 40))) / 20);
+		for (const index of [3, 47, 48, 101, 160]) values[index] = NaN;
+		return values;
+	};
+
+	test('samples known values with every method', () => {
+		// Pins the arithmetic along a row: points between rows of different
+		// lengths, beside the missing nodes, on the seam and past the outermost
+		// row (NaN)
+		const grid = new GaussianGrid(data);
+		const values = sloped(grid);
+		const points = [
+			[61, -100.3],
+			[40, 12.7],
+			[25, 179.2],
+			[5, -0.4],
+			[-12, 95],
+			[-38, -179.9],
+			[-60, 33.3],
+			[72, 140],
+			[-76, -20],
+			[45, -61]
+		];
+		const expected: Record<InterpolationMethod, number[]> = {
+			nearest: [5.4, 3.85, 4.5, 1.2, -0.4, -2.55, -5.2, 7.8, -8.65, 4.9],
+			linear: [
+				6.198128,
+				4.760222,
+				3.628941,
+				0.556469,
+				-0.646111,
+				-3.242788,
+				-5.938167,
+				7.663333,
+				NaN,
+				4.020833
+			],
+			cubic: [
+				6.198128,
+				4.762962,
+				3.679772,
+				0.559156,
+				-0.63958,
+				-3.235607,
+				-5.938167,
+				7.663333,
+				NaN,
+				4.017064
+			],
+			monotone: [
+				6.198128,
+				4.763025,
+				3.726562,
+				0.559256,
+				-0.639342,
+				-3.241955,
+				-5.938167,
+				7.663333,
+				NaN,
+				4.018987
+			]
+		};
+		for (const method of methods) {
+			points.forEach(([lat, lon], i) => {
+				const value = grid.getInterpolatedValue(values, lat, lon, method);
+				if (isNaN(expected[method][i])) expect(value).toBeNaN();
+				else expect(value, `${method} at ${lat}, ${lon}`).toBeCloseTo(expected[method][i], 6);
+			});
+		}
+
+		const directions = values.map((value) => (value * 37 + 400) % 360);
+		const expectedDirections = [
+			266.925792,
+			213.818533,
+			178.491387,
+			64.429155,
+			17.84879,
+			283.440486,
+			183.35985,
+			325.962802,
+			NaN,
+			191.248538
+		];
+		points.forEach(([lat, lon], i) => {
+			const direction = grid.getLinearInterpolatedDirection(directions, lat, lon);
+			if (isNaN(expectedDirections[i])) expect(direction).toBeNaN();
+			else expect(direction, `direction at ${lat}, ${lon}`).toBeCloseTo(expectedDirections[i], 5);
+		});
+	});
+
+	test('a longitude a whole turn off samples the same point', () => {
+		const grid = new GaussianGrid(data);
+		const values = fill(grid, (lat, lon) => lat / 9 + Math.sin((lon * Math.PI) / 180));
+		for (const lat of [-70, -33, 5, 61]) {
+			for (const lon of [-179, -95.5, -0.3, 0, 12, 178.9]) {
+				for (const method of methods) {
+					const value = grid.getInterpolatedValue(values, lat, lon, method);
+					expect(isFinite(value)).toBe(true);
+					expect(grid.getInterpolatedValue(values, lat, lon + 360, method)).toBeCloseTo(value, 6);
+					expect(grid.getInterpolatedValue(values, lat, lon - 360, method)).toBeCloseTo(value, 6);
+				}
+			}
+		}
+	});
+
+	test('a direction is interpolated across the 0°/360° seam', () => {
+		const grid = new GaussianGrid(data);
+		// 350° west of the Greenwich meridian, 10° east of it
+		const values = fill(grid, (_lat, lon) => (lon < 0 ? 350 : 10));
+		// between the nodes at -11.25° and 0° of the row at 10.588°
+		const direction = grid.getLinearInterpolatedDirection(values, 10.588, -5.625);
+		expect(Math.min(direction, 360 - direction)).toBeLessThan(1);
+		expect(grid.getLinearInterpolatedValue(values, 10.588, -5.625)).toBeCloseTo(180, 0);
+	});
+
+	test('a tile holds the sampled value of every pixel', () => {
+		const grid = new GaussianGrid(data);
+		const values = sloped(grid);
+		const tileSize = 32;
+		// the whole world with both poles' rows, then a tile across the equator
+		for (const [x, y, z] of [
+			[0, 0, 0],
+			[1, 1, 1],
+			[5, 3, 3]
+		]) {
+			for (const method of methods) {
+				const sampled = new Float64Array(tileSize * tileSize);
+				for (let i = 0; i < tileSize; i++) {
+					const lat = tile2lat(y + (i + 0.5) / tileSize, z);
+					for (let j = 0; j < tileSize; j++) {
+						const lon = tile2lon(x + (j + 0.5) / tileSize, z);
+						sampled[i * tileSize + j] = grid.getInterpolatedValue(values, lat, lon, method);
+					}
+				}
+				const tile = grid.renderTile(values, x, y, z, tileSize, method);
+				expect(tile).toEqual(sampled);
+				expect(tile.some((value) => isFinite(value))).toBe(true);
+			}
+		}
+	});
+
+	test('an unknown interpolation method throws', () => {
+		const grid = new GaussianGrid(data);
+		const values = new Float32Array(data.nx).fill(7);
+		const unknown = undefined as unknown as InterpolationMethod;
+		expect(() => grid.getInterpolatedValue(values, 5, 12, unknown)).toThrow(
+			/Unknown interpolation method/
+		);
+		expect(() => grid.renderTile(values, 0, 0, 0, 4, unknown)).toThrow(
+			/Unknown interpolation method/
+		);
 	});
 });

@@ -119,6 +119,61 @@ export const makeColorSampler = (
 	}
 };
 
+/**
+ * The hard colour bands of a scale as whole pixels: the four bytes of an RGBA
+ * pixel as one number, to be stored through a `Uint32Array` over the image's
+ * bytes. A pixel is then a single write, and a band's colour is converted to
+ * bytes once per tile instead of once per pixel. The bytes are those a
+ * `Uint8ClampedArray` holds after the channels are assigned to it one by one.
+ */
+export type PixelSampler = (px: number) => number;
+
+export const makePixelSampler = (colorScale: RenderableColorScale): PixelSampler => {
+	// Assigning through the clamped view rounds a channel the way canvas image
+	// data does; reading it back through the 32-bit view gives the bytes in the
+	// order the machine stores them, which is the order the image is written in.
+	const bytes = new Uint8ClampedArray(4);
+	const packed = new Uint32Array(bytes.buffer);
+	const pixels = Uint32Array.from(colorScale.colors, (color) => {
+		bytes[0] = color[0];
+		bytes[1] = color[1];
+		bytes[2] = color[2];
+		bytes[3] = 255 * color[3];
+		return packed[0];
+	});
+
+	switch (colorScale.type) {
+		case 'rgba': {
+			const last = pixels.length - 1;
+			const min = colorScale.min;
+			const scale = pixels.length / (colorScale.max - colorScale.min);
+			return (px) => pixels[Math.min(last, Math.max(0, Math.floor((px - min) * scale)))];
+		}
+		case 'breakpoint': {
+			const breakpoints = colorScale.breakpoints;
+			const lastBand = breakpoints.length - 1;
+			// Neighbouring pixels mostly fall into the same band, so the band of
+			// the pixel before is tried before the breakpoints are searched
+			let band = 0;
+			let from = Infinity;
+			let to = -Infinity;
+			return (px) => {
+				if (!(px >= from && px < to)) {
+					band = Math.max(0, findLastIndexLE(breakpoints, px));
+					from = band === 0 ? -Infinity : breakpoints[band];
+					to = band === lastBand ? Infinity : breakpoints[band + 1];
+				}
+				return pixels[band];
+			};
+		}
+		default: {
+			// This ensures exhaustiveness checking
+			const _exhaustive: never = colorScale;
+			throw new Error(`Unknown color scale: ${_exhaustive}`);
+		}
+	}
+};
+
 const transformScale = (
 	scale: BreakpointColorScale,
 	transform: (breakpoint: number) => number,
