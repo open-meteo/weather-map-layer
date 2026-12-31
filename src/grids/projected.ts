@@ -1,3 +1,5 @@
+import { tile2lat, tile2lon } from '../utils/math';
+
 import { GridInterface, GridPoint } from './interface';
 import {
 	interpolateCubic,
@@ -103,40 +105,81 @@ export class ProjectionGrid implements GridInterface {
 		method: InterpolationMethod
 	): number {
 		const idx = this.findPointInterpolated(lat, lon);
+		return this.interpolate(values, idx.x, idx.y, idx.xFraction, idx.yFraction, method);
+	}
+
+	/**
+	 * A mercator tile's pixel centres share their longitude down a column and
+	 * their latitude along a row, so the projection's work on either is done
+	 * once per column and row (see `Projection.latitudeTerms`) and a pixel is
+	 * left with combining the two. The values are those of
+	 * `getInterpolatedValue` at the pixel centres.
+	 */
+	renderTile(
+		values: Float32Array,
+		x: number,
+		y: number,
+		z: number,
+		tileSize: number,
+		method: InterpolationMethod
+	): Float64Array {
+		const raster = new Float64Array(tileSize * tileSize).fill(NaN);
+		const projection = this.projection;
+
+		const columnTerms = new Float64Array(2 * tileSize);
+		for (let j = 0; j < tileSize; j++) {
+			projection.longitudeTerms(tile2lon(x + (j + 0.5) / tileSize, z), columnTerms, 2 * j);
+		}
+
+		const rowTerms = new Float64Array(2);
+		const position = new Float64Array(2);
+		for (let i = 0; i < tileSize; i++) {
+			projection.latitudeTerms(tile2lat(y + (i + 0.5) / tileSize, z), rowTerms, 0);
+			const offset = i * tileSize;
+			for (let j = 0; j < tileSize; j++) {
+				projection.forwardTerms(
+					rowTerms[0],
+					rowTerms[1],
+					columnTerms[2 * j],
+					columnTerms[2 * j + 1],
+					position
+				);
+				// The cell and its fractions as `findPointInterpolated` has them
+				const xGrid = (position[0] - this.minX) / this.dx;
+				const yGrid = (position[1] - this.minY) / this.dy;
+				if (!(xGrid >= 0 && xGrid < this.nx && yGrid >= 0 && yGrid < this.ny)) continue;
+				raster[offset + j] = this.interpolate(
+					values,
+					Math.floor(xGrid),
+					Math.floor(yGrid),
+					xGrid - Math.floor(xGrid),
+					yGrid - Math.floor(yGrid),
+					method
+				);
+			}
+		}
+		return raster;
+	}
+
+	/** The value at a cell (see `findPointInterpolated`) with the requested method. */
+	private interpolate(
+		values: Float32Array,
+		x: number,
+		y: number,
+		xFraction: number,
+		yFraction: number,
+		method: InterpolationMethod
+	): number {
 		switch (method) {
 			// 'nearest' returns the value of the closest grid node.
 			case 'nearest':
-				return interpolateNearest(
-					values,
-					idx.x,
-					idx.y,
-					idx.xFraction,
-					idx.yFraction,
-					this.nx,
-					this.ny
-				);
+				return interpolateNearest(values, x, y, xFraction, yFraction, this.nx, this.ny);
 			case 'cubic':
-				return interpolateCubic(
-					values,
-					idx.x,
-					idx.y,
-					idx.xFraction,
-					idx.yFraction,
-					this.nx,
-					this.ny
-				);
+				return interpolateCubic(values, x, y, xFraction, yFraction, this.nx, this.ny);
 			case 'monotone':
-				return interpolateMonotone(
-					values,
-					idx.x,
-					idx.y,
-					idx.xFraction,
-					idx.yFraction,
-					this.nx,
-					this.ny
-				);
+				return interpolateMonotone(values, x, y, xFraction, yFraction, this.nx, this.ny);
 			case 'linear':
-				return interpolateLinear(values, idx.x, idx.y, idx.xFraction, idx.yFraction, this.nx);
+				return interpolateLinear(values, x, y, xFraction, yFraction, this.nx);
 			default: {
 				// Exhaustiveness check; also throws at runtime for untyped callers.
 				const _exhaustive: never = method;

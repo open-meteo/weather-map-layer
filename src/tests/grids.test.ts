@@ -2,9 +2,14 @@ import { domainOptions } from '../domains';
 import { GaussianGrid } from '../grids/gaussian';
 import type { GridInterface } from '../grids/interface';
 import { ProjectionGrid } from '../grids/projected';
-import { LambertConformalConicProjection, RotatedLatLonProjection } from '../grids/projections';
+import {
+	LambertConformalConicProjection,
+	MercatorProjection,
+	RotatedLatLonProjection,
+	createProjection
+} from '../grids/projections';
 import { RegularGrid } from '../grids/regular';
-import { normalizeLon } from '../utils/math';
+import { lat2tile, lon2tile, normalizeLon, tile2lat, tile2lon } from '../utils/math';
 import { describe, expect, test } from 'vitest';
 
 import type {
@@ -13,6 +18,7 @@ import type {
 	GaussianGridData,
 	InterpolationMethod,
 	LCCProjectionData,
+	ProjectionData,
 	ProjectionGridFromGeographicOrigin,
 	RegularGridData,
 	RotatedLatLonProjectionData
@@ -515,6 +521,126 @@ describe('interpolation methods', () => {
 	});
 });
 
+describe('RegularGrid.renderTile', () => {
+	const methods: InterpolationMethod[] = ['nearest', 'linear', 'cubic', 'monotone'];
+
+	// A field with a slope, a patch without data and a single missing node
+	const field = (nx: number, ny: number): Float32Array =>
+		Float32Array.from({ length: nx * ny }, (_, i) => {
+			const column = i % nx;
+			const row = Math.floor(i / nx);
+			if (i === 2 * nx + 3 || (column % 16 > 11 && row % 16 > 11)) return NaN;
+			return (
+				Math.round(20 * (3 * Math.sin(column / 3) + 2 * Math.cos(row / 2) + 0.1 * column)) / 20
+			);
+		});
+
+	// The values the worker samples for the tile one pixel at a time
+	const sampledTile = (
+		grid: RegularGrid,
+		values: Float32Array,
+		x: number,
+		y: number,
+		z: number,
+		tileSize: number,
+		method: InterpolationMethod
+	): Float64Array => {
+		const sampled = new Float64Array(tileSize * tileSize);
+		for (let i = 0; i < tileSize; i++) {
+			const lat = tile2lat(y + (i + 0.5) / tileSize, z);
+			for (let j = 0; j < tileSize; j++) {
+				const lon = tile2lon(x + (j + 0.5) / tileSize, z);
+				sampled[i * tileSize + j] = grid.getInterpolatedValue(values, lat, lon, method);
+			}
+		}
+		return sampled;
+	};
+
+	const expectSameAsSampled = (
+		grid: RegularGrid,
+		values: Float32Array,
+		x: number,
+		y: number,
+		z: number,
+		tileSize = 64
+	): void => {
+		for (const method of methods) {
+			const tile = grid.renderTile(values, x, y, z, tileSize, method);
+			expect(tile).toEqual(sampledTile(grid, values, x, y, z, tileSize, method));
+			expect(tile.some((value) => isFinite(value))).toBe(true);
+		}
+	};
+
+	test('holds the sampled value of every pixel, NaN beside the grid and where data is missing', () => {
+		// [0°, 30°] x [40°, 60°]: the z4 tile 8/5 reaches past it on every side but the west
+		const data: RegularGridData = {
+			type: 'regular',
+			nx: 61,
+			ny: 41,
+			lonMin: 0,
+			latMin: 40,
+			dx: 0.5,
+			dy: 0.5
+		};
+		const grid = new RegularGrid(data);
+		const values = field(data.nx, data.ny);
+		expectSameAsSampled(grid, values, 8, 5, 4);
+		const tile = grid.renderTile(values, 8, 5, 4, 64, 'linear');
+		expect(tile.some((value) => isNaN(value))).toBe(true);
+		// a tile beside the grid is empty
+		expect(grid.renderTile(values, 0, 5, 4, 64, 'linear').every((value) => isNaN(value))).toBe(
+			true
+		);
+	});
+
+	test('rows stored north-to-south', () => {
+		const data: RegularGridData = {
+			type: 'regular',
+			nx: 61,
+			ny: 41,
+			lonMin: 0,
+			latMin: 60,
+			dx: 0.5,
+			dy: -0.5
+		};
+		expectSameAsSampled(new RegularGrid(data), field(data.nx, data.ny), 8, 5, 4);
+	});
+
+	test('a part of the grid', () => {
+		const data: RegularGridData = {
+			type: 'regular',
+			nx: 61,
+			ny: 41,
+			lonMin: 0,
+			latMin: 40,
+			dx: 0.5,
+			dy: 0.5
+		};
+		const ranges = [
+			{ start: 6, end: 36 },
+			{ start: 10, end: 50 }
+		];
+		expectSameAsSampled(new RegularGrid(data, ranges), field(40, 30), 8, 5, 4);
+	});
+
+	test('global grids across the antimeridian', () => {
+		// complete, stored one node short of the seam, and starting east of -180
+		const grids: RegularGridData[] = [
+			{ type: 'regular', nx: 144, ny: 73, lonMin: -180, latMin: -90, dx: 2.5, dy: 2.5 },
+			{ type: 'regular', nx: 143, ny: 73, lonMin: -180, latMin: -90, dx: 2.5, dy: 2.5 },
+			{ type: 'regular', nx: 144, ny: 73, lonMin: -179, latMin: -90, dx: 2.5, dy: 2.5 }
+		];
+		for (const data of grids) {
+			const grid = new RegularGrid(data);
+			const values = field(data.nx, data.ny);
+			// the whole world, then the tiles on either side of the antimeridian
+			expectSameAsSampled(grid, values, 0, 0, 0);
+			expectSameAsSampled(grid, values, 0, 1, 2);
+			expectSameAsSampled(grid, values, 3, 1, 2);
+		}
+	});
+});
+
 describe('ProjectionGrid', () => {
 	test('construction, bounds and center', () => {
 		const grid = new ProjectionGrid(projectedGridData);
@@ -596,6 +722,119 @@ describe('ProjectionGrid', () => {
 		expect(ranges[1].end).toBeLessThanOrEqual(projectedGridData.nx);
 		expect(ranges[0].start).toBeLessThanOrEqual(ranges[0].end);
 		expect(ranges[1].start).toBeLessThanOrEqual(ranges[1].end);
+	});
+});
+
+// One projection of every kind, with the constants of a domain that uses it
+const projections: ProjectionData[] = [
+	{ name: 'RotatedLatLonProjection', rotatedLat: -35, rotatedLon: -8 },
+	{
+		name: 'LambertConformalConicProjection',
+		λ0: 17,
+		ϕ0: 46.244,
+		ϕ1: 46.244,
+		ϕ2: 46.244,
+		radius: 6371229
+	},
+	{ name: 'LambertAzimuthalEqualAreaProjection', λ0: -2.5, ϕ1: 54.9, radius: 6371229 },
+	{ name: 'StereographicProjection', latitude: 90, longitude: 249 }
+];
+
+describe('Projection lattice steps', () => {
+	test('give the position of forward to the last bit', () => {
+		const terms = new Float64Array(6);
+		const position = new Float64Array(2);
+		for (const projection of [...projections.map(createProjection), new MercatorProjection()]) {
+			for (let lat = -80; lat <= 85; lat += 7.3) {
+				for (let lon = -180; lon < 180; lon += 11.7) {
+					// written behind other numbers, as the terms of a tile's columns are
+					projection.latitudeTerms(lat, terms, 0);
+					projection.longitudeTerms(lon, terms, 4);
+					projection.forwardTerms(terms[0], terms[1], terms[4], terms[5], position);
+					expect([...position]).toEqual(projection.forward(lat, lon));
+				}
+			}
+		}
+	});
+});
+
+describe('ProjectionGrid.renderTile', () => {
+	const methods: InterpolationMethod[] = ['nearest', 'linear', 'cubic', 'monotone'];
+	const nx = 60;
+	const ny = 50;
+
+	// A field with a slope, a patch without data and a single missing node
+	const values = Float32Array.from({ length: nx * ny }, (_, i) => {
+		const column = i % nx;
+		const row = Math.floor(i / nx);
+		if (i === 2 * nx + 3 || (column % 16 > 11 && row % 16 > 11)) return NaN;
+		return Math.round(20 * (3 * Math.sin(column / 3) + 2 * Math.cos(row / 2) + 0.1 * column)) / 20;
+	});
+
+	test('holds the sampled value of every pixel, NaN beside the grid and where data is missing', () => {
+		for (const projection of projections) {
+			// 60 x 50 points of 0.2° or 20 km from 48°N 2°E on, and the z4 tile
+			// around the middle of them, which reaches past the grid
+			const rotated = projection.name === 'RotatedLatLonProjection';
+			const data: ProjectionGridFromGeographicOrigin = {
+				type: 'projectedFromGeographicOrigin',
+				nx,
+				ny,
+				latitude: 48,
+				longitude: 2,
+				dx: rotated ? 0.2 : 20000,
+				dy: rotated ? 0.2 : 20000,
+				projection
+			};
+			const grid = new ProjectionGrid(data);
+			const centre = grid.getCenter();
+			const [z, tileSize] = [4, 64];
+			const x = Math.floor(lon2tile(centre.lng, z));
+			const y = Math.floor(lat2tile(centre.lat, z));
+			for (const method of methods) {
+				const sampled = new Float64Array(tileSize * tileSize);
+				for (let i = 0; i < tileSize; i++) {
+					const lat = tile2lat(y + (i + 0.5) / tileSize, z);
+					for (let j = 0; j < tileSize; j++) {
+						const lon = tile2lon(x + (j + 0.5) / tileSize, z);
+						// a point beside the grid samples as `undefined` with 'nearest'
+						sampled[i * tileSize + j] = grid.getInterpolatedValue(values, lat, lon, method) ?? NaN;
+					}
+				}
+				const tile = grid.renderTile(values, x, y, z, tileSize, method);
+				expect(tile, `${projection.name} ${method}`).toEqual(sampled);
+				expect(tile.filter((value) => isFinite(value)).length).toBeGreaterThan(300);
+				expect(tile.some((value) => isNaN(value))).toBe(true);
+			}
+		}
+	});
+
+	test('a part of the grid', () => {
+		const data: ProjectionGridFromGeographicOrigin = {
+			type: 'projectedFromGeographicOrigin',
+			nx,
+			ny,
+			latitude: 48,
+			longitude: 2,
+			dx: 20000,
+			dy: 20000,
+			projection: projections[1]
+		};
+		const ranges = [
+			{ start: 5, end: 45 },
+			{ start: 10, end: 50 }
+		];
+		const grid = new ProjectionGrid(data, ranges);
+		const part = values.subarray(0, 40 * 40);
+		const tile = grid.renderTile(part, 8, 5, 4, 32, 'linear');
+		for (let i = 0; i < 32; i++) {
+			for (let j = 0; j < 32; j++) {
+				const lat = tile2lat(5 + (i + 0.5) / 32, 4);
+				const lon = tile2lon(8 + (j + 0.5) / 32, 4);
+				expect(tile[i * 32 + j]).toEqual(grid.getInterpolatedValue(part, lat, lon, 'linear'));
+			}
+		}
+		expect(tile.some((value) => isFinite(value))).toBe(true);
 	});
 });
 

@@ -1,4 +1,4 @@
-import { modPositive, roundWithPrecision } from '../utils/math';
+import { modPositive, roundWithPrecision, tile2lat, tile2lon } from '../utils/math';
 
 import { GridInterface, GridPoint } from './interface';
 import {
@@ -9,6 +9,75 @@ import {
 } from './interpolations';
 
 import { Bounds, DimensionRange, GaussianGridData, InterpolationMethod } from '../types';
+
+/**
+ * A whole number brought into [0, n). Every sample wraps several indices, and
+ * the `%` of two doubles, which `modPositive` takes twice, costs far more than
+ * this division.
+ */
+const wrapIndex = (index: number, n: number): number => index - n * Math.floor(index / n);
+
+/** `wrapIndex` for the neighbours of an index within [0, n), at most one turn outside it. */
+const wrapNeighbour = (index: number, n: number): number =>
+	index < 0 ? index + n : index >= n ? index - n : index;
+
+/**
+ * NaN-aware bilinear between two latitude rows at `lon`. A row is given by
+ * where it starts in `values` (`base`) and its number of points (`nx`). The
+ * rows differ in length, so the cell is a trapezoid with a horizontal fraction
+ * of its own on either edge; the shared bilinear handles that and the
+ * masked-corner triangle cases. `direction` blends the values as angles.
+ */
+const linearBetweenRows = (
+	values: Float32Array,
+	baseLower: number,
+	nxLower: number,
+	baseUpper: number,
+	nxUpper: number,
+	lon: number,
+	yFraction: number,
+	direction: boolean
+): number => {
+	const xRealLower = lon / (360 / nxLower);
+	const xRealUpper = lon / (360 / nxUpper);
+	const xLower0 = wrapIndex(Math.floor(xRealLower), nxLower);
+	const xUpper0 = wrapIndex(Math.floor(xRealUpper), nxUpper);
+	const p0 = values[baseLower + xLower0];
+	const p1 = values[baseLower + wrapNeighbour(xLower0 + 1, nxLower)];
+	const p2 = values[baseUpper + xUpper0];
+	const p3 = values[baseUpper + wrapNeighbour(xUpper0 + 1, nxUpper)];
+	const xFractionLower = xRealLower - Math.floor(xRealLower);
+	const xFractionUpper = xRealUpper - Math.floor(xRealUpper);
+	return direction
+		? bilinearAngleNaNAware(p0, p1, p2, p3, xFractionLower, xFractionUpper, yFraction)
+		: bilinearNaNAware(p0, p1, p2, p3, xFractionLower, xFractionUpper, yFraction);
+};
+
+/**
+ * A latitude row's value at `lon` from a 4-point cubic stencil that wraps
+ * around the row. NaN if any of the four samples is missing.
+ */
+const splineInRow = (
+	values: Float32Array,
+	base: number,
+	nx: number,
+	lon: number,
+	monotone: boolean
+): number => {
+	const xReal = lon / (360 / nx);
+	const x0 = wrapIndex(Math.floor(xReal), nx);
+	const t = xReal - Math.floor(xReal);
+
+	const pm1 = values[base + wrapNeighbour(x0 - 1, nx)];
+	const p0 = values[base + x0];
+	const p1 = values[base + wrapNeighbour(x0 + 1, nx)];
+	const p2 = values[base + wrapNeighbour(x0 + 2, nx)];
+
+	if (!isFinite(pm1) || !isFinite(p0) || !isFinite(p1) || !isFinite(p2)) {
+		return NaN;
+	}
+	return monotone ? monotoneHermite(t, pm1, p0, p1, p2) : catmullRom1D(t, pm1, p0, p1, p2);
+};
 
 /**
  * Implementation of a Gaussian grid projection for mapping, specifically the O1280 version used by ECMWF IFS
@@ -142,183 +211,183 @@ export class GaussianGrid implements GridInterface {
 		lon: number,
 		method: InterpolationMethod
 	): number {
+		return this.samplePoint(values, lat, lon, method);
+	}
+
+	/// Values is the 1D array of all HRES values (6 million something values)
+	getLinearInterpolatedValue(values: Float32Array, lat: number, lon: number): number {
+		return this.samplePoint(values, lat, lon, 'linear');
+	}
+
+	getLinearInterpolatedDirection(values: Float32Array, lat: number, lon: number): number {
+		return this.samplePoint(values, lat, lon, 'direction');
+	}
+
+	/// Values is the 1D array of all HRES values (6 million something values)
+	getNearestNeighborValue(values: Float32Array, lat: number, lon: number): number {
+		return this.samplePoint(values, lat, lon, 'nearest');
+	}
+
+	/**
+	 * A mercator tile a row of pixels at a time: the pixels of a row share
+	 * their latitude, and with it everything `sampleRow` works out once. The
+	 * values are those of `getInterpolatedValue` at the pixel centres.
+	 */
+	renderTile(
+		values: Float32Array,
+		x: number,
+		y: number,
+		z: number,
+		tileSize: number,
+		method: InterpolationMethod
+	): Float64Array {
+		const raster = new Float64Array(tileSize * tileSize);
+		const lons = new Float64Array(tileSize);
+		for (let j = 0; j < tileSize; j++) {
+			lons[j] = tile2lon(x + (j + 0.5) / tileSize, z);
+		}
+		for (let i = 0; i < tileSize; i++) {
+			const lat = tile2lat(y + (i + 0.5) / tileSize, z);
+			this.sampleRow(values, lat, lons, method, raster, i * tileSize);
+		}
+		return raster;
+	}
+
+	// A point is sampled as a row of one
+	private readonly pointLon = new Float64Array(1);
+	private readonly pointValue = new Float64Array(1);
+
+	private samplePoint(
+		values: Float32Array,
+		lat: number,
+		lon: number,
+		method: InterpolationMethod | 'direction'
+	): number {
+		this.pointLon[0] = lon;
+		this.sampleRow(values, lat, this.pointLon, method, this.pointValue, 0);
+		return this.pointValue[0];
+	}
+
+	/**
+	 * Samples the latitude `lat` at every longitude of `lons` into `out`, from
+	 * `offset` on. Which rows lie around a latitude, how many points they have
+	 * and where they start in the values only depends on the latitude, so it
+	 * is worked out once for all the longitudes. `'direction'` is `'linear'`
+	 * for an angular field in degrees.
+	 */
+	private sampleRow(
+		values: Float32Array,
+		lat: number,
+		lons: Float64Array,
+		method: InterpolationMethod | 'direction',
+		out: Float64Array,
+		offset: number
+	): void {
 		switch (method) {
-			case 'nearest':
-				return this.getNearestNeighborValue(values, lat, lon);
-			case 'cubic':
-				return this.getCubicValue(values, lat, lon, false);
-			case 'monotone':
-				return this.getCubicValue(values, lat, lon, true);
+			case 'nearest': {
+				const y = this.nearestRow(lat);
+				const nx = this.nxOf(y);
+				const dx = 360 / nx;
+				const integral = this.integral(y);
+				for (let j = 0; j < lons.length; j++) {
+					out[offset + j] = values[integral + wrapIndex(Math.floor(lons[j] / dx + 0.5), nx)];
+				}
+				return;
+			}
 			case 'linear':
-				return this.getLinearInterpolatedValue(values, lat, lon);
+			case 'direction':
+			case 'cubic':
+			case 'monotone':
+				break;
 			default: {
 				// Exhaustiveness check; also throws at runtime for untyped callers.
 				const _exhaustive: never = method;
 				throw new Error(`Unknown interpolation method: ${_exhaustive}`);
 			}
 		}
-	}
 
-	// Separable bicubic on the reduced Gaussian grid. Because every latitude row
-	// has its own number of longitude points (nxOf), the 4x4 stencil used on a
-	// regular grid does not line up across rows. Instead we interpolate each of
-	// the 4 surrounding latitude rows independently in longitude (a 4-point stencil
-	// that wraps around the row), then combine those 4 row-results in latitude.
-	// `monotone` selects shape-preserving PCHIP slopes; otherwise Catmull-Rom with
-	// the same inner-cell overshoot clamp the regular grid uses. The 4-row latitude
-	// stencil is unavailable near the poles and a missing (NaN) sample would smear,
-	// so both cases fall back to NaN-aware bilinear.
-	private getCubicValue(values: Float32Array, lat: number, lon: number, monotone: boolean): number {
 		const latitudeLines = this.latitudeLines;
 		const rows = 2 * latitudeLines;
 		const dy = 180 / (rows + 0.5);
 		const yReal = latitudeLines - 1 - (lat - dy / 2) / dy;
-		const yLower = Math.floor(yReal);
-		const yFraction = yReal - yLower;
+		const yFloor = Math.floor(yReal);
+		const yFraction = yReal - yFloor;
 
-		// Need latitude rows yLower-1 .. yLower+2; latitude does not wrap, so near
-		// the poles fall back to bilinear (which clamps to the two edge rows).
-		if (yLower < 1 || yLower >= rows - 2) {
-			return this.getLinearInterpolatedValue(values, lat, lon);
-		}
-
-		const r0 = this.interpRowLon(values, yLower - 1, lon, monotone);
-		const r1 = this.interpRowLon(values, yLower, lon, monotone);
-		const r2 = this.interpRowLon(values, yLower + 1, lon, monotone);
-		const r3 = this.interpRowLon(values, yLower + 2, lon, monotone);
-		if (!isFinite(r0.v) || !isFinite(r1.v) || !isFinite(r2.v) || !isFinite(r3.v)) {
-			return this.getLinearInterpolatedValue(values, lat, lon);
-		}
-
-		if (monotone) {
-			return roundWithPrecision(monotoneHermite(yFraction, r0.v, r1.v, r2.v, r3.v));
-		}
-
-		// Catmull-Rom can ring past the data; clamp to the inner cell (the two
-		// latitude rows that bracket the sample, and their bracketing longitude
-		// samples) exactly like interpolateCubic on the regular grid.
-		const result = catmullRom1D(yFraction, r0.v, r1.v, r2.v, r3.v);
-		const lo = Math.min(r1.p0, r1.p1, r2.p0, r2.p1);
-		const hi = Math.max(r1.p0, r1.p1, r2.p0, r2.p1);
-		return roundWithPrecision(Math.min(Math.max(result, lo), hi));
-	}
-
-	// Interpolate `lon` within a single latitude row using a wrapping 4-point
-	// cubic stencil. Returns the interpolated value `v` plus the two raw samples
-	// (`p0`, `p1`) that bracket lon, which the caller uses for overshoot clamping.
-	// `v` is NaN if any of the 4 stencil samples is missing.
-	private interpRowLon(
-		values: Float32Array,
-		y: number,
-		lon: number,
-		monotone: boolean
-	): { v: number; p0: number; p1: number } {
-		const nx = this.nxOf(y);
-		const dx = 360 / nx;
-		const x0 = modPositive(Math.floor(lon / dx), nx);
-		const t = modPositive(lon / dx, 1);
-		const base = this.integral(y);
-
-		const pm1 = values[base + modPositive(x0 - 1, nx)];
-		const p0 = values[base + x0];
-		const p1 = values[base + ((x0 + 1) % nx)];
-		const p2 = values[base + ((x0 + 2) % nx)];
-
-		if (!isFinite(pm1) || !isFinite(p0) || !isFinite(p1) || !isFinite(p2)) {
-			return { v: NaN, p0, p1 };
-		}
-
-		const v = monotone ? monotoneHermite(t, pm1, p0, p1, p2) : catmullRom1D(t, pm1, p0, p1, p2);
-		return { v, p0, p1 };
-	}
-
-	/**
-	 * The four samples bracketing a coordinate plus the trapezoidal-cell
-	 * fractions, shared by the scalar and the angular linear interpolation.
-	 */
-	private linearStencil(
-		values: Float32Array,
-		lat: number,
-		lon: number
-	): {
-		p0: number;
-		p1: number;
-		p2: number;
-		p3: number;
-		xFractionLower: number;
-		xFractionUpper: number;
-		yFraction: number;
-	} {
-		const latitudeLines = this.latitudeLines;
-		const dy = 180 / (2 * latitudeLines + 0.5);
-		const yLower = modPositive(
-			Math.floor(latitudeLines - 1 - (lat - dy / 2) / dy),
-			2 * latitudeLines
-		);
-		const yFraction = modPositive(latitudeLines - 1 - (lat - dy / 2) / dy, 1);
+		// The two rows around the latitude, between which linear interpolates
+		const yLower = wrapIndex(yFloor, rows);
 		const yUpper = yLower + 1;
 		const nxLower = this.nxOf(yLower);
 		const nxUpper = this.nxOf(yUpper);
-		const dxLower = 360 / nxLower;
-		const dxUpper = 360 / nxUpper;
-		const xLower0 = modPositive(Math.floor(lon / dxLower), nxLower);
-		const xUpper0 = modPositive(Math.floor(lon / dxUpper), nxUpper);
 		const integralLower = this.integral(yLower);
 		const integralUpper = this.integral(yUpper);
-		const xFractionLower = modPositive(lon / dxLower, 1);
-		const xFractionUpper = modPositive(lon / dxUpper, 1);
+		const direction = method === 'direction';
 
-		return {
-			p0: values[integralLower + xLower0],
-			p1: values[integralLower + ((xLower0 + 1) % nxLower)],
-			p2: values[integralUpper + xUpper0],
-			p3: values[integralUpper + ((xUpper0 + 1) % nxUpper)],
-			xFractionLower,
-			xFractionUpper,
-			yFraction
-		};
-	}
+		// Separable bicubic on the reduced Gaussian grid. Because every latitude row
+		// has its own number of longitude points (nxOf), the 4x4 stencil used on a
+		// regular grid does not line up across rows. Instead we interpolate each of
+		// the 4 surrounding latitude rows independently in longitude (a 4-point stencil
+		// that wraps around the row), then combine those 4 row-results in latitude.
+		// `monotone` selects shape-preserving PCHIP slopes; otherwise Catmull-Rom with
+		// the same inner-cell overshoot clamp the regular grid uses. The 4-row latitude
+		// stencil is unavailable near the poles (latitude does not wrap) and a missing
+		// (NaN) sample would smear, so both cases fall back to NaN-aware bilinear.
+		const cubic = (method === 'cubic' || method === 'monotone') && yFloor >= 1 && yFloor < rows - 2;
+		if (!cubic) {
+			for (let j = 0; j < lons.length; j++) {
+				out[offset + j] = linearBetweenRows(
+					values,
+					integralLower,
+					nxLower,
+					integralUpper,
+					nxUpper,
+					lons[j],
+					yFraction,
+					direction
+				);
+			}
+			return;
+		}
 
-	/// Values is the 1D array of all HRES values (6 million something values)
-	getLinearInterpolatedValue(values: Float32Array, lat: number, lon: number): number {
-		const s = this.linearStencil(values, lat, lon);
-
-		// The two rows have a different number of longitude points, so the cell is
-		// a trapezoid (xFractionLower != xFractionUpper); the shared NaN-aware
-		// bilinear handles that and the masked-corner triangle cases.
-		return bilinearNaNAware(
-			s.p0,
-			s.p1,
-			s.p2,
-			s.p3,
-			s.xFractionLower,
-			s.xFractionUpper,
-			s.yFraction
-		);
-	}
-
-	getLinearInterpolatedDirection(values: Float32Array, lat: number, lon: number): number {
-		const s = this.linearStencil(values, lat, lon);
-		return bilinearAngleNaNAware(
-			s.p0,
-			s.p1,
-			s.p2,
-			s.p3,
-			s.xFractionLower,
-			s.xFractionUpper,
-			s.yFraction
-		);
-	}
-
-	/// Values is the 1D array of all HRES values (6 million something values)
-	getNearestNeighborValue(values: Float32Array, lat: number, lon: number): number {
-		const y = this.nearestRow(lat);
-		const nx = this.nxOf(y);
-		const dx = 360 / nx;
-		const x = modPositive(Math.round(lon / dx), nx);
-		const integral = this.integral(y);
-		const index = integral + x;
-		return values[index];
+		const monotone = method === 'monotone';
+		const nxAbove = this.nxOf(yFloor - 1);
+		const nxBelow = this.nxOf(yFloor + 2);
+		const integralAbove = this.integral(yFloor - 1);
+		const integralBelow = this.integral(yFloor + 2);
+		for (let j = 0; j < lons.length; j++) {
+			const lon = lons[j];
+			const r0 = splineInRow(values, integralAbove, nxAbove, lon, monotone);
+			const r1 = splineInRow(values, integralLower, nxLower, lon, monotone);
+			const r2 = splineInRow(values, integralUpper, nxUpper, lon, monotone);
+			const r3 = splineInRow(values, integralBelow, nxBelow, lon, monotone);
+			if (!isFinite(r0) || !isFinite(r1) || !isFinite(r2) || !isFinite(r3)) {
+				out[offset + j] = linearBetweenRows(
+					values,
+					integralLower,
+					nxLower,
+					integralUpper,
+					nxUpper,
+					lon,
+					yFraction,
+					false
+				);
+			} else if (monotone) {
+				out[offset + j] = roundWithPrecision(monotoneHermite(yFraction, r0, r1, r2, r3));
+			} else {
+				// Catmull-Rom can ring past the data; clamp to the inner cell (the two
+				// latitude rows that bracket the sample, and their bracketing longitude
+				// samples) exactly like interpolateCubic on the regular grid.
+				const result = catmullRom1D(yFraction, r0, r1, r2, r3);
+				const xLower0 = wrapIndex(Math.floor(lon / (360 / nxLower)), nxLower);
+				const xUpper0 = wrapIndex(Math.floor(lon / (360 / nxUpper)), nxUpper);
+				const p0 = values[integralLower + xLower0];
+				const p1 = values[integralLower + wrapNeighbour(xLower0 + 1, nxLower)];
+				const p2 = values[integralUpper + xUpper0];
+				const p3 = values[integralUpper + wrapNeighbour(xUpper0 + 1, nxUpper)];
+				const lo = Math.min(p0, p1, p2, p3);
+				const hi = Math.max(p0, p1, p2, p3);
+				out[offset + j] = roundWithPrecision(Math.min(Math.max(result, lo), hi));
+			}
+		}
 	}
 
 	/**

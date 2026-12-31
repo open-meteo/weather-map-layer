@@ -106,7 +106,7 @@ export const createSamplers = (
 
 export interface TileLayers {
 	/** Raw values per pixel, row-major; NaN where no layer has data. */
-	values: Float32Array;
+	values: Float32Array | Float64Array;
 	/** The layer each pixel's value came from, when more than one supplied values. */
 	layer?: Uint8Array;
 	/** The layer every value came from, when a single one supplied them. */
@@ -139,6 +139,10 @@ export const renderTileLayers = (
 			tile = { values: raster, only: l };
 			for (let i = 0; i < raster.length; i++) if (!isFinite(raster[i])) open++;
 		} else {
+			// The wider of the two holds the values, so that no layer's get rounded
+			if (raster instanceof Float64Array && tile.values instanceof Float32Array) {
+				tile.values = Float64Array.from(tile.values);
+			}
 			tile.layer ??= new Uint8Array(raster.length).fill(tile.only);
 			for (let i = 0; i < raster.length; i++) {
 				if (!isFinite(tile.values[i]) && isFinite(raster[i])) {

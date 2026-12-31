@@ -268,6 +268,20 @@ describe('renderTileLayers', () => {
 		expect(calls).toEqual([0, 1]);
 	});
 
+	it('keeps double precision values when a coarser layer supplies them', () => {
+		const calls = [0, 0];
+		const layers = sources([[1, NaN, NaN, 1]], calls);
+		layers.push({
+			grid: {
+				renderTile: () => Float64Array.from([0.1, 0.1, NaN, 0.1])
+			} as unknown as GridInterface,
+			values: new Float32Array(1)
+		});
+		const tile = renderTileLayers(layers, 0, 0, 0, 2, 'linear')!;
+		expect([...tile.values]).toEqual([1, 0.1, NaN, 1]);
+		expect([...tile.layer!.subarray(0, 2)]).toEqual([0, 1]);
+	});
+
 	it('is undefined when a layer cannot rasterise', () => {
 		const calls = [0];
 		const layers = sources([[1, 1, 1, 1]], calls);

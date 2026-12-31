@@ -1,3 +1,5 @@
+import { tile2lat, tile2lon } from '../utils/math';
+
 import { GridInterface, GridPoint } from './interface';
 import {
 	interpolateCubic,
@@ -179,8 +181,64 @@ export class RegularGrid implements GridInterface {
 		if (!cell) {
 			return NaN;
 		}
-		const { x, y, xFraction, yFraction } = cell;
+		return this.interpolate(values, cell.x, cell.y, cell.xFraction, cell.yFraction, method);
+	}
 
+	/**
+	 * A mercator tile's pixel centres share their longitude down a column and
+	 * their latitude along a row, so every column and row of pixels is located
+	 * in the grid once and a pixel is left with the interpolation alone. The
+	 * values are those of `getInterpolatedValue` at the pixel centres.
+	 */
+	renderTile(
+		values: Float32Array,
+		x: number,
+		y: number,
+		z: number,
+		tileSize: number,
+		method: InterpolationMethod
+	): Float64Array {
+		const raster = new Float64Array(tileSize * tileSize).fill(NaN);
+
+		// `locate` treats the two axes on their own, so a coordinate on the grid's
+		// origin stands in for the axis that is not being asked about
+		const columns = new Int32Array(tileSize).fill(-1);
+		const xFractions = new Float64Array(tileSize);
+		for (let j = 0; j < tileSize; j++) {
+			const cell = this.locate(this.originLat, tile2lon(x + (j + 0.5) / tileSize, z));
+			if (!cell) continue;
+			columns[j] = cell.x;
+			xFractions[j] = cell.xFraction;
+		}
+
+		for (let i = 0; i < tileSize; i++) {
+			const cell = this.locate(tile2lat(y + (i + 0.5) / tileSize, z), this.originLon);
+			if (!cell) continue;
+			const offset = i * tileSize;
+			for (let j = 0; j < tileSize; j++) {
+				if (columns[j] < 0) continue;
+				raster[offset + j] = this.interpolate(
+					values,
+					columns[j],
+					cell.y,
+					xFractions[j],
+					cell.yFraction,
+					method
+				);
+			}
+		}
+		return raster;
+	}
+
+	/** The value at a located cell (see `locate`) with the requested method. */
+	private interpolate(
+		values: Float32Array,
+		x: number,
+		y: number,
+		xFraction: number,
+		yFraction: number,
+		method: InterpolationMethod
+	): number {
 		switch (method) {
 			// 'nearest' returns the value of the closest grid node (round), centred on the node exactly like the
 			// interpolating methods. Flooring would offset every cell by half a

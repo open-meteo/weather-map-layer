@@ -1,4 +1,4 @@
-import { getColor, getColorScale } from '../utils/styling';
+import { getColor, getColorScale, makePixelSampler } from '../utils/styling';
 import { describe, expect, test } from 'vitest';
 
 import type { RenderableColorScale } from '../types';
@@ -70,6 +70,90 @@ describe('getColor', () => {
 		expect(getColor(scale, 7.5, true, out)).toBe(out); // t=0.25 -> [25,0,0,1]
 		expect(getColor(scale, 12.5, true, out)).toBe(out); // t=0.75 -> [75,0,0,1]
 		expect(out).toEqual([75, 0, 0, 1]);
+	});
+});
+
+describe('makePixelSampler', () => {
+	// The bytes the worker writes for a value a channel at a time
+	const channelBytes = (colorScale: RenderableColorScale, px: number): number[] => {
+		const color = getColor(colorScale, px, false);
+		const rgba = new Uint8ClampedArray(4);
+		rgba[0] = color[0];
+		rgba[1] = color[1];
+		rgba[2] = color[2];
+		rgba[3] = 255 * color[3];
+		return [...rgba];
+	};
+
+	// The bytes of a pixel written through the 32-bit view
+	const pixelBytes = (pixel: number): number[] => [
+		...new Uint8ClampedArray(Uint32Array.of(pixel).buffer)
+	];
+
+	const expectSameBytes = (colorScale: RenderableColorScale, values: number[]): void => {
+		const samplePixel = makePixelSampler(colorScale);
+		for (const px of values) {
+			expect(pixelBytes(samplePixel(px)), `value ${px}`).toEqual(channelBytes(colorScale, px));
+		}
+	};
+
+	test('gives the bytes of the band colour, also below the first and above the last breakpoint', () => {
+		const samplePixel = makePixelSampler(scale);
+		expect(pixelBytes(samplePixel(15))).toEqual([100, 0, 0, 255]);
+		expect(pixelBytes(samplePixel(-5))).toEqual([0, 0, 0, 255]);
+		expect(pixelBytes(samplePixel(99))).toEqual([200, 0, 0, 255]);
+	});
+
+	test('follows the bands whatever value came before', () => {
+		// on the breakpoints, just beside them, and jumping between far bands
+		expectSameBytes(
+			scale,
+			[5, 5.5, 10, 9.999, 10.001, 20, 19.999, -3, 25, 0, 12, 12.5, 30, 1, 20, 10, 0, -0.001]
+		);
+	});
+
+	test('matches the channel writes on the scales of real variables', () => {
+		for (const variable of ['temperature_2m', 'precipitation', 'cloud_cover', 'wind_speed_10m']) {
+			const colorScale = getColorScale(variable, false);
+			const breakpoints = colorScale.type === 'breakpoint' ? colorScale.breakpoints : [];
+			const values = breakpoints.flatMap((breakpoint) => [
+				breakpoint - 0.01,
+				breakpoint,
+				breakpoint + 0.01
+			]);
+			// up and down the scale, so the band of the value before is often the wrong one
+			expectSameBytes(colorScale, [...values, ...values.toReversed()]);
+		}
+	});
+
+	test('rounds an opacity to its byte like the channel write does', () => {
+		const translucent: RenderableColorScale = {
+			type: 'breakpoint',
+			unit: '',
+			breakpoints: [0, 1, 2],
+			colors: [
+				[10.4, 20.5, 30.6, 0.1],
+				[1, 2, 3, 0.5],
+				[300, -5, 0, 0.9]
+			]
+		};
+		expectSameBytes(translucent, [0.5, 1.5, 2.5]);
+		// 255 * 0.5 lies halfway between two bytes
+		expect(pixelBytes(makePixelSampler(translucent)(1.5))[3]).toBe(128);
+	});
+
+	test('indexes the colours of an rgba scale', () => {
+		const rgba: RenderableColorScale = {
+			type: 'rgba',
+			unit: '',
+			min: 0,
+			max: 20,
+			colors: [
+				[0, 0, 0, 1],
+				[100, 0, 0, 0.5]
+			]
+		};
+		expectSameBytes(rgba, [-5, 0, 9.99, 10, 15, 20, 40]);
 	});
 });
 
