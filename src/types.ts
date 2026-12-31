@@ -30,6 +30,12 @@ export interface DataIdentityOptions {
 	 * the protocol only passes it on to the reader.
 	 */
 	deltaTimeHours?: number;
+	/**
+	 * Keep the field at every n-th point of both axes only (utils/thinning.ts),
+	 * on a regular or projected grid. The state's `ranges` are those the field
+	 * was read from.
+	 */
+	stride?: number;
 }
 
 export type InterpolationMethod = 'nearest' | 'linear' | 'cubic' | 'monotone';

@@ -119,8 +119,11 @@ grid's mercator bounds evaluates every visible screen pixel per frame. Hence:
   where the air travels between the two, so rain and cloud drift with the
   flow, and the contour lines with them. The host names the wind variables to
   try, in order (the flow at the height of the cloud, e.g. the 700 hPa wind
-  for rain); the first one the domain has is read from the same file on the
-  same crop, and a domain with none keeps the plain blend. A second argument
+  for rain); the first one the domain has is read from the same file, and a
+  domain with none keeps the plain blend. On regular and projected grids the
+  wind is kept at every fourth point of both axes: held against the real
+  timestep in between, the blend is as close as with the full wind, which
+  would take twice the memory of the field it carries. A second argument
   sets the share of the wind's way the field is carried: weather systems move
   slower than the air blowing through them. Steps of up to six hours. A
   seamless composite reads the wind of every sub-domain it draws and drifts

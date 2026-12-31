@@ -52,7 +52,7 @@ import { CompositeTarget } from './composite-target';
 import { ContourField } from './contour-field';
 import { type LoadedOmData, loadOmUrl } from './data';
 import { downsampleVectorGrid } from './downsample';
-import { computeGridUniforms } from './grid-uniforms';
+import { computeGridUniforms, thinnedUniforms } from './grid-uniforms';
 import type { GpuGridUniforms } from './grid-uniforms';
 import { LatBandLattice, latbandLattice, latticeStep } from './latband-lattice';
 import { latbandRanges } from './latband-mesh';
@@ -107,6 +107,18 @@ const DRAW_LATTICE_MAX_NODES = 3_000_000;
 // about half a million vertices of the mesh.
 const DRAW_LATTICE_MAX_STEP_PX = 2.5;
 
+// The wind of an advected blend is kept at every n-th point of both axes. It
+// turns over far longer distances than the points of a grid are apart, so the
+// drift ends a fraction of a cell from where the full wind takes it. The full
+// winds would take twice the memory of the fields they carry: a day of cloud
+// at three heights would not fit the budgets, and a loop over it would read,
+// convert and upload every timestep again each time around.
+const WIND_STRIDE = 4;
+
+/** WIND_STRIDE for a grid with two axes; the points of the others lie in one long row. */
+const windStride = ({ gridKind }: GpuGridUniforms): number | undefined =>
+	gridKind === 'regular' || gridKind === 'projected' ? WIND_STRIDE : undefined;
+
 export interface WeatherGpuLayerOptions {
 	id?: string;
 	settings?: OmProtocolSettings;
@@ -155,6 +167,13 @@ interface RenderStyle {
 	clipTester?: ((lon: number, lat: number) => boolean) | null;
 }
 
+/** The wind the temporal blend carries a field along (setAdvection), on its own grid. */
+interface DriftWind {
+	speed: Float32Array;
+	direction: Float32Array;
+	gridUniforms: GpuGridUniforms;
+}
+
 interface PlainFrame extends RenderStyle {
 	values: Float32Array;
 	/** Wind directions of the data, for the particle pass's u/v derivation. */
@@ -168,8 +187,7 @@ interface PlainFrame extends RenderStyle {
 	/** Identity of the grid geometry; temporal blending requires equal signatures. */
 	gridSignature: string;
 	halfQuantum: number;
-	/** The wind the temporal blend carries the field along (setAdvection), on the frame's grid. */
-	advect?: { speed: Float32Array; direction: Float32Array };
+	advect?: DriftWind;
 	/** Valid time of the timestep (UTC ms), where the URL names one. */
 	timeMs?: number;
 	/** Wind sampler for the arrow pass; only set when the data has directions. */
@@ -196,8 +214,7 @@ interface PlainFrame extends RenderStyle {
 interface SeamlessEntry {
 	status: 'loading' | 'loaded' | 'skipped';
 	data?: GpuSeamlessLayerData;
-	/** The wind that carries the sub-layer's field (setAdvection), on the grid of `data`. */
-	wind?: { speed: Float32Array; direction: Float32Array };
+	wind?: DriftWind;
 	/** First timestep of a held pair, on the grid geometry of `data`. */
 	from?: GpuSeamlessLayerData;
 }
@@ -372,8 +389,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 	private seamlessPrev: Map<string, { values: Float32Array; nx: number; ny: number }> | undefined;
 	/** Valid time of what `seamlessPrev` holds, for the advected blend. */
 	private seamlessPrevTimeMs: number | undefined;
-	/** The winds of the sub-layers `seamlessPrev` holds, on the grids they share with the new ones. */
-	private seamlessPrevWind = new Map<string, NonNullable<SeamlessEntry['wind']>>();
+	/** The winds of the sub-layers `seamlessPrev` holds. */
+	private seamlessPrevWind = new Map<string, DriftWind>();
 	/**
 	 * Per sub-domain reveal factor 0..1: a finer sub-layer joining the drawn
 	 * composite (lazy load finishing, zoom entering its range) ramps up and
@@ -739,16 +756,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 					this.seamlessPrev = this.seamlessPrevOf(old, frame, snapshot, recroppedPrev);
 					// Its winds carry the blend where the new ones are not there yet
 					this.seamlessPrevWind = new Map();
-					for (const [domainValue, entry] of frame.entries) {
-						const oldEntry = old?.entries.get(domainValue);
-						if (
-							entry.data &&
-							oldEntry?.data &&
-							oldEntry.wind &&
-							geometryKey(oldEntry.data.gridUniforms) === geometryKey(entry.data.gridUniforms)
-						) {
-							this.seamlessPrevWind.set(domainValue, oldEntry.wind);
-						}
+					for (const [domainValue, { wind }] of old?.entries ?? []) {
+						if (wind) this.seamlessPrevWind.set(domainValue, wind);
 					}
 					if (this.seamlessPrev) {
 						this.blend.start(this.fadeMs);
@@ -862,7 +871,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 
 		// The wind the blend carries the field along loads beside the frame,
 		// not before it: a step in time never waits for it.
-		void this.loadFrameWind(frame, url, held !== undefined);
+		void this.loadFrameWind(frame, url);
 
 		// Warm the value textures so the commit itself never uploads mid-frame;
 		// large grids stream in row chunks across frames instead of blocking a
@@ -1230,27 +1239,30 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 
 	/**
 	 * Loads the wind the temporal blend carries a frame's field along: the
-	 * first of the configured variables the domain has, read from the same file
-	 * on the same crop. It arrives while the frame is on screen, and carries
-	 * the blend to the next timestep, or the blend into this one where it is
-	 * there in time; without it the blend stays in place.
+	 * first of the configured variables the domain has, read from the same
+	 * file. It arrives while the frame is on screen, and carries the blend to
+	 * the next timestep, or the blend into this one where it is there in time;
+	 * without it the blend stays in place.
 	 */
-	private async loadFrameWind(frame: PlainFrame, url: string, exactCrop: boolean): Promise<void> {
+	private async loadFrameWind(frame: PlainFrame, url: string): Promise<void> {
 		const domain = frame.dataKey.slice(0, frame.dataKey.indexOf('|'));
+		const stride = windStride(frame.gridUniforms);
 		for (const variable of this.advectVariables) {
 			const unavailable = `${domain}|${variable}`;
 			if (this.advectUnavailable.has(unavailable)) continue;
 			try {
 				const windUrl = url.replace(/([?&])variable=[^&]*/, `$1variable=${variable}`);
-				const wind = await loadOmUrl(windUrl, this.settings, undefined, exactCrop);
+				const wind = await loadOmUrl(windUrl, this.settings, undefined, false, stride);
 				if (!wind.data.values || !wind.data.directions) {
 					this.advectUnavailable.add(unavailable);
 					continue;
 				}
-				// Another crop than the field's (the view moved between the two
-				// reads): no wind for this frame, the next one reads both again
-				if (wind.data.values.length !== frame.values.length) return;
-				frame.advect = { speed: wind.data.values, direction: wind.data.directions };
+				const g = computeGridUniforms(wind.domain.grid, wind.ranges);
+				frame.advect = {
+					speed: wind.data.values,
+					direction: wind.data.directions,
+					gridUniforms: stride ? thinnedUniforms(g, wind.ranges, stride) : g
+				};
 				break;
 			} catch {
 				this.advectUnavailable.add(unavailable);
@@ -1261,19 +1273,24 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		// A mesh takes the drift from its lattice: the field goes there as well
 		if (frame.latband)
 			await this.warmRasterTexture(frame.latband, frame.values, g, undefined, true);
-		await this.warmRasterTexture(frame.latband, frame.advect.speed, g, undefined, true);
-		await this.warmRasterTexture(frame.latband, frame.advect.direction, g, undefined, true);
+		await this.warmWindTextures(frame.latband, frame.advect);
+	}
+
+	/** Uploads what `windTextures` hands out, ahead of the first blend it carries. */
+	private async warmWindTextures(latband: LatBandGrid | undefined, wind: DriftWind): Promise<void> {
+		await this.warmRasterTexture(latband, wind.speed, wind.gridUniforms, undefined, true);
+		await this.warmRasterTexture(latband, wind.direction, wind.gridUniforms, undefined, true);
 	}
 
 	/** The textures of a layer's wind, on what the layer draws from (rasterTexture). */
 	private windTextures(
 		lattice: LatBandLattice | undefined,
-		wind: { speed: Float32Array; direction: Float32Array },
-		grid: { nx: number; ny: number }
+		wind: DriftWind
 	): NonNullable<GpuLayerDraw['wind']> {
 		return {
-			magnitudeTexture: this.rasterTexture(lattice, wind.speed, grid),
-			directionTexture: this.rasterTexture(lattice, wind.direction, grid)
+			gridUniforms: lattice?.gridUniforms ?? wind.gridUniforms,
+			magnitudeTexture: this.rasterTexture(lattice, wind.speed, wind.gridUniforms),
+			directionTexture: this.rasterTexture(lattice, wind.direction, wind.gridUniforms)
 		};
 	}
 
@@ -1546,10 +1563,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		// that is the one loaded. A mesh takes the drift from the lattice of
 		// its grid.
 		const previous = this.previous;
-		const windOfPrevious = previous?.windOf?.advect;
-		const wind =
-			frame.advect ??
-			(windOfPrevious?.speed.length === frame.values.length ? windOfPrevious : undefined);
+		const wind = frame.advect ?? previous?.windOf?.advect;
 		let advect =
 			prevTexture && previous && wind
 				? this.advectOf(mix, previous.timeMs, frame.timeMs)
@@ -1563,14 +1577,14 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 					gridUniforms: lattice?.gridUniforms ?? g,
 					valuesTexture: this.rasterTexture(lattice, frame.values, g, frame.stateKey),
 					mesh: mesh && this.latbandMeshDraw(mesh, frame.interpolation),
-					wind: advect && wind && !mesh ? this.windTextures(lattice, wind, g) : undefined,
+					wind: advect && wind && !mesh ? this.windTextures(lattice, wind) : undefined,
 					lattice:
 						drift && previous && wind
 							? {
 									gridUniforms: drift.gridUniforms,
 									valuesTexture: this.rasterTexture(drift, frame.values, g),
 									prevTexture: this.rasterTexture(drift, previous.values, previous.gridUniforms),
-									wind: this.windTextures(drift, wind, g)
+									wind: this.windTextures(drift, wind)
 								}
 							: undefined
 				}
@@ -1897,7 +1911,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		}
 
 		// Advected blend: the composite drifts along the wind between the two
-		// timesteps, every sub-layer with the wind on its own grid.
+		// timesteps, every sub-layer with the wind of its own domain.
 		const advect = this.advectOf(
 			mix,
 			frame.from ? frame.from.timeMs : this.seamlessPrevTimeMs,
@@ -1935,14 +1949,14 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				valuesTexture: this.rasterTexture(lattice, data.values, g, data.stateKey),
 				prevTexture: prev ? this.rasterTexture(lattice, prev.values, prev) : undefined,
 				reveal: isBase ? undefined : reveal,
-				wind: advect && wind && !mesh ? this.windTextures(lattice, wind, g) : undefined,
+				wind: advect && wind && !mesh ? this.windTextures(lattice, wind) : undefined,
 				lattice:
 					drift && wind && prev
 						? {
 								gridUniforms: drift.gridUniforms,
 								valuesTexture: this.rasterTexture(drift, data.values, g),
 								prevTexture: this.rasterTexture(drift, prev.values, prev),
-								wind: this.windTextures(drift, wind, g)
+								wind: this.windTextures(drift, wind)
 							}
 						: undefined
 			});
@@ -2475,7 +2489,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				bounds: frame.request.dataOptions.bounds
 			}
 		};
-		const load = (request: ParsedRequest): Promise<GpuSeamlessLayerData | null> =>
+		const load = (request: ParsedRequest, stride?: number): Promise<GpuSeamlessLayerData | null> =>
 			loadSeamlessLayer(
 				request,
 				frame.domain,
@@ -2484,7 +2498,8 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 				this.settings,
 				activeLayerCount,
 				signal,
-				from !== undefined
+				from !== undefined,
+				stride
 			);
 		let data: GpuSeamlessLayerData | null;
 		let fromData: GpuSeamlessLayerData | null = null;
@@ -2546,21 +2561,19 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		frame: SeamlessFrame,
 		domainValue: string,
 		data: GpuSeamlessLayerData,
-		load: (request: ParsedRequest) => Promise<GpuSeamlessLayerData | null>
+		load: (request: ParsedRequest, stride?: number) => Promise<GpuSeamlessLayerData | null>
 	): Promise<void> {
-		let wind: SeamlessEntry['wind'];
+		let wind: DriftWind | undefined;
 		for (const request of frame.windRequests) {
 			const unavailable = `${data.domain.value}|${String(request.dataOptions.variable)}`;
 			if (this.advectUnavailable.has(unavailable)) continue;
-			const loaded = await load(request).catch(() => null);
+			const loaded = await load(request, windStride(data.gridUniforms)).catch(() => null);
 			const direction = loaded?.data.directions;
 			if (!loaded || !direction) {
 				this.advectUnavailable.add(unavailable);
 				continue;
 			}
-			// Another crop than the field's: no wind for this frame, the next reads both again
-			if (geometryKey(loaded.gridUniforms) !== geometryKey(data.gridUniforms)) return;
-			wind = { speed: loaded.values, direction };
+			wind = { speed: loaded.values, direction, gridUniforms: loaded.gridUniforms };
 			break;
 		}
 		const entry = frame.entries.get(domainValue);
@@ -2569,8 +2582,7 @@ export class WeatherGpuLayer implements CustomLayerInterface {
 		if (!this.renderer) return;
 		const g = data.gridUniforms;
 		if (data.latband) await this.warmRasterTexture(data.latband, data.values, g, undefined, true);
-		await this.warmRasterTexture(data.latband, wind.speed, g, undefined, true);
-		await this.warmRasterTexture(data.latband, wind.direction, g, undefined, true);
+		await this.warmWindTextures(data.latband, wind);
 	}
 
 	/** Whether a native ICON grid draws from its lattice at the current zoom. */

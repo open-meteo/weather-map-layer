@@ -1,4 +1,4 @@
-import type { WeatherMapLayerFileReader } from '../om-file-reader';
+import type { ReadContext, WeatherMapLayerFileReader } from '../om-file-reader';
 import { defaultOmProtocolSettings } from '../om-protocol';
 import {
 	ensureData,
@@ -588,6 +588,29 @@ describe('ensureData – derivation context', () => {
 			deltaTimeHours: undefined,
 			domain: state.dataOptions.domain
 		});
+		reader.resolveCall(0, makeMockData());
+		await p;
+	});
+});
+
+describe('a field kept at every n-th point', () => {
+	it('has a state of its own beside the full field, and is thinned as it is read', async () => {
+		const stateByKey = new Map<string, OmUrlState>();
+		const full = makeState(stateByKey, 'wind');
+		const thinned = makeState(stateByKey, 'wind', makeDataOptions({ stride: 4 }));
+		expect(thinned).not.toBe(full);
+		expect(makeState(stateByKey, 'wind')).toBe(full);
+		expect(makeState(stateByKey, 'wind', makeDataOptions({ stride: 4 }))).toBe(thinned);
+
+		const reader = new FakeReader();
+		const p = ensureData(thinned, asReader(reader), undefined);
+		await flushMicrotasks();
+		// the whole 10x10 grid is read, and handed over with what is kept of it
+		expect(reader.lastCall.ranges).toEqual(full.ranges);
+		const { thin } = reader.lastCall.read as ReadContext;
+		expect(Array.from(thin!(Float32Array.from({ length: 100 }, (_, i) => i)))).toEqual([
+			0, 4, 8, 9, 40, 44, 48, 49, 80, 84, 88, 89, 90, 94, 98, 99
+		]);
 		reader.resolveCall(0, makeMockData());
 		await p;
 	});

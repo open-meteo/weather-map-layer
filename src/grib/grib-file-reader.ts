@@ -142,7 +142,8 @@ export class GribFileReader {
 	 * `domain` is the one the caller places the values with. Nothing in an
 	 * index URL ties it to the file, so a field of another size than its grid
 	 * is rejected: cut to the ranges of the wrong grid, it would be drawn as a
-	 * stretched corner of the field without any sign of an error.
+	 * stretched corner of the field without any sign of an error. `thin` as in
+	 * the reader's ReadContext.
 	 */
 	async readVariable(
 		indexUrl: string,
@@ -150,7 +151,8 @@ export class GribFileReader {
 		ranges: DimensionRange[] | null,
 		signal?: AbortSignal,
 		deltaTimeHours?: number,
-		domain?: Domain
+		domain?: Domain,
+		thin = (values: Float32Array): Float32Array => values
 	): Promise<Data> {
 		const source = await this.openSource(indexUrl, variable, signal);
 		const derivation = resolveDerivation(
@@ -173,7 +175,7 @@ export class GribFileReader {
 			}
 		}
 		// Rules work per cell, so they run on the requested range only
-		const sliced = fields.map((field) => sliceField(field, ranges, this.config.useSAB));
+		const sliced = fields.map((field) => thin(sliceField(field, ranges, this.config.useSAB)));
 		if (derivation) {
 			return applyDerivation(derivation, sliced, fields[0].scaleFactor, this.config.useSAB);
 		}

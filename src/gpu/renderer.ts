@@ -239,10 +239,14 @@ export interface GpuLayerDraw {
 	mesh?: LatBandMeshDraw;
 	/**
 	 * The wind that carries this layer's field through an advected blend
-	 * (GpuDrawOptions.advect), on its grid: speed in m/s and the direction it
-	 * comes from.
+	 * (GpuDrawOptions.advect): speed in m/s and the direction it comes from,
+	 * on a grid of the same kind as the layer's.
 	 */
-	wind?: { magnitudeTexture: WebGLTexture; directionTexture: WebGLTexture };
+	wind?: {
+		gridUniforms: GpuGridUniforms;
+		magnitudeTexture: WebGLTexture;
+		directionTexture: WebGLTexture;
+	};
 	/**
 	 * For a `mesh`: the field of both timesteps and its wind on a lattice of
 	 * the grid, which the mesh takes its drift from in an advected blend.
@@ -1019,6 +1023,7 @@ export class WeatherGpuRenderer {
 				layers.forEach((layer, i) => {
 					bindTexture(`u_windMagnitude${i}`, layer.wind!.magnitudeTexture);
 					bindTexture(`u_windDirection${i}`, layer.wind!.directionTexture);
+					uploadGridLayerUniforms(gl, u, layers.length + i, layer.wind!);
 				});
 			}
 			gl.uniform2f(u('u_advect'), opts.advect.sincePrevious, opts.advect.untilNext);

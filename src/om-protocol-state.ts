@@ -8,6 +8,7 @@ import {
 	urlDomainValue
 } from './utils/parse-url';
 import { type Samplers, createSamplers } from './utils/samplers';
+import { thinField } from './utils/thinning';
 
 import { type SeamlessLayerFilter, isSeamlessDomain, selectSeamlessLayers } from './domain-helpers';
 import { GridFactory } from './grids';
@@ -172,6 +173,8 @@ export const getOrCreateState = (
 	/** See `OmProtocolSettings.maxStateBytes`. */
 	maxStateBytes?: number
 ): OmUrlState => {
+	// Kept beside the full field of the same file and variable, not instead of it
+	if (dataOptions.stride) stateKey += `|every ${dataOptions.stride}`;
 	const existingState = stateByKey.get(stateKey);
 	if (existingState) {
 		const existingBounds = existingState.dataOptions.bounds;
@@ -239,7 +242,7 @@ export const ensureData = async (
 				// A rule turning accumulations into rates divides by the file's time
 				// step, which neither the reader nor the protocol can know: the host
 				// sets it on the om URL (`delta_time_hours`) from the run's valid times
-				const { domain, bounds, deltaTimeHours } = state.dataOptions;
+				const { domain, bounds, deltaTimeHours, stride } = state.dataOptions;
 				// Only a native ICON grid waits here (for its cell centres): every
 				// other read starts in the same tick as before
 				const runs =
@@ -253,7 +256,12 @@ export const ensureData = async (
 					state.dataOptions.variable,
 					state.ranges,
 					entry.controller.signal,
-					{ deltaTimeHours, domain, runs }
+					{
+						deltaTimeHours,
+						domain,
+						runs,
+						thin: stride ? (values) => thinField(values, state.ranges, stride) : undefined
+					}
 				);
 
 				if (postReadCallback) {

@@ -19,7 +19,7 @@ import {
 import { boundsIntersect } from '../utils/bounds';
 import { parseLeadTimeHours, replaceUrlDomain } from '../utils/parse-url';
 
-import { computeGridUniforms } from './grid-uniforms';
+import { computeGridUniforms, thinnedUniforms } from './grid-uniforms';
 import type { GpuGridUniforms } from './grid-uniforms';
 
 import type {
@@ -91,7 +91,9 @@ export const loadSeamlessLayer = async (
 	signal?: AbortSignal,
 	/** Require the exact current crop (see getOrCreateState) — used when
 	 *  re-resolving the outgoing composite for a temporal morph. */
-	exactCrop = false
+	exactCrop = false,
+	/** See DataIdentityOptions.stride. */
+	stride?: number
 ): Promise<GpuSeamlessLayerData | null> => {
 	const concreteDomain = resolveConcreteDomain(layerDef.domainValue, settings.domainOptions);
 	if (!concreteDomain) {
@@ -124,7 +126,8 @@ export const loadSeamlessLayer = async (
 		// A rate's rule divides by the file's time step, which only the host
 		// knows (the om URL's delta_time_hours): the reader rejects the read
 		// without it, so the sub-layer inherits it from the composite request
-		deltaTimeHours: request.dataOptions.deltaTimeHours
+		deltaTimeHours: request.dataOptions.deltaTimeHours,
+		stride
 	};
 
 	const instance = getProtocolInstance(settings);
@@ -162,7 +165,7 @@ export const loadSeamlessLayer = async (
 			ranges: state.ranges,
 			stateKey: concreteKey,
 			scaleFactor: data.scaleFactor,
-			gridUniforms,
+			gridUniforms: stride ? thinnedUniforms(gridUniforms, state.ranges, stride) : gridUniforms,
 			fullOrigin: fullUniforms ? [fullUniforms.originX, fullUniforms.originY] : undefined,
 			latband:
 				concreteDomain.grid.type === 'latband'
