@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.4.3](https://github.com/open-meteo/weather-map-layer/compare/v0.4.2...v0.4.3) (2026-12-31)
+
+
+### Features
+
+* bring a URL's values onto the GPU without showing them ([#456](https://github.com/open-meteo/weather-map-layer/issues/456)) ([f8b372b](https://github.com/open-meteo/weather-map-layer/commit/f8b372b8d0ee10885a48289eecc4d5efd649c41f))
+* let the host set how far the wind carries a field through a blend ([#454](https://github.com/open-meteo/weather-map-layer/issues/454)) ([b5ae56c](https://github.com/open-meteo/weather-map-layer/commit/b5ae56cd79ff3baacd1e94dc5644f9a7bbc5644e))
+
+
+### Bug Fixes
+
+* keep arrows and contour lines inside a clipping box without polygons ([#453](https://github.com/open-meteo/weather-map-layer/issues/453)) ([b5350ed](https://github.com/open-meteo/weather-map-layer/commit/b5350ed23b3c22e2c9e8e8f9eb145c312c5730b4))
+* keep grid points inside the clipping box ([#449](https://github.com/open-meteo/weather-map-layer/issues/449)) ([81cbf58](https://github.com/open-meteo/weather-map-layer/commit/81cbf58cd9a74887548766175abb06f724542458))
+* keep the wind drift from flickering along the border of a regional model ([#455](https://github.com/open-meteo/weather-map-layer/issues/455)) ([c2e25cf](https://github.com/open-meteo/weather-map-layer/commit/c2e25cf5fe4f29f5690836af1b432064cd951089))
+* wrap samples the wind drift carries across the antimeridian ([#451](https://github.com/open-meteo/weather-map-layer/issues/451)) ([f7610e8](https://github.com/open-meteo/weather-map-layer/commit/f7610e83d68a5607ee2a068f08b5a08826afcd76))
+
+
+### Performance Improvements
+
+* do a CPU tile's per-row and per-column work once ([#450](https://github.com/open-meteo/weather-map-layer/issues/450)) ([e391164](https://github.com/open-meteo/weather-map-layer/commit/e3911641e5ab8279bbf9cf2da9b94b163c5f896f))
+
 ## [0.4.2](https://github.com/open-meteo/weather-map-layer/compare/v0.4.1...v0.4.2) (2026-12-30)
 
 
