@@ -517,7 +517,9 @@ bool isMissing(float v) {
 // sample the wind carries past the edge of a grid is then read at that edge.
 // Left missing, it would send the pixel back to the blend in place for as
 // long as the sample is outside, and a band along the border of a regional
-// model would jump between the two all through the blend.
+// model would jump between the two all through the blend. Only the coarsest
+// grid of a composite is read this way: past a finer one the field goes on in
+// the coarser, which the values at the finer edge would cover everywhere.
 bool g_stayOnGrid = false;
 
 // Rectangular-grid metadata shared by the interpolators (regular + projected).
@@ -1001,7 +1003,9 @@ const generateLayer = (
 	i: number,
 	layer: LayerShaderSpec,
 	interpolation: InterpolationMethod,
-	vector: boolean
+	vector: boolean,
+	/** The only or the coarsest layer: the one samples stay on (g_stayOnGrid). */
+	coarsest = true
 ): string => {
 	const u = layerUniformNames(i);
 	const parts: string[] = [];
@@ -1057,7 +1061,7 @@ Cell locate${i}(float lat, float lon) {
 	float x = (p.x - ${u.origin}.x) / ${u.delta}.x;
 	float y = (p.y - ${u.origin}.y) / ${u.delta}.y;
 
-	if (g_stayOnGrid) {
+	if (g_stayOnGrid && ${coarsest}) {
 		// short of the last node, where the interpolators run out of neighbours
 		x = clamp(x, 0.0, float(${u.n}.x) - 1.001);
 		y = clamp(y, 0.0, float(${u.n}.y) - 1.001);
@@ -1088,7 +1092,7 @@ Cell locate${i}(float lat, float lon) {
 	float xRaw = (lon - ${u.origin}.x) / ${u.delta}.x;
 	float yRaw = (lat - ${u.origin}.y) / ${u.delta}.y;
 
-	if (g_stayOnGrid) {
+	if (g_stayOnGrid && ${coarsest}) {
 		// short of the last node, where the interpolators run out of neighbours
 		yRaw = clamp(yRaw, 0.0, float(${u.n}.y) - 1.001);
 		if (${u.flags}.x == 0) xRaw = clamp(xRaw, 0.0, float(${u.n}.x) - 1.001);
@@ -1189,7 +1193,7 @@ export const samplingSource = (spec: SamplingShaderSpec): string => {
 	}
 
 	for (let i = 0; i < layers.length; i++) {
-		parts.push(generateLayer(i, layers[i], spec.interpolation, vector));
+		parts.push(generateLayer(i, layers[i], spec.interpolation, vector, i === layers.length - 1));
 	}
 
 	// Bottom-up unroll of the layer composite: the coarsest layer seeds the

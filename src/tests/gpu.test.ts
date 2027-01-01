@@ -152,6 +152,29 @@ describe('gpu shader source', () => {
 		expect(mesh).not.toContain('u_windMagnitude');
 	});
 
+	it('keeps the drift on the coarsest grid of a composite only', () => {
+		const held = (layers: FragmentShaderSpec['layers']) => {
+			const source = fragmentSource({
+				layers,
+				interpolation: 'linear',
+				temporal: true,
+				advect: true
+			});
+			return layers.map(
+				(_, i) => source.split(`Cell locate${i}(`)[1].match(/g_stayOnGrid && (true|false)/)?.[1]
+			);
+		};
+		const regular = { gridKind: 'regular' as const };
+		const projected = {
+			gridKind: 'projected' as const,
+			projectionName: 'LambertConformalConicProjection' as const
+		};
+		expect(held([projected])).toEqual(['true']);
+		// Past the finer grid the coarser field goes on: read at its edge there,
+		// the finer one would cover the rest of the map through every blend
+		expect(held([projected, regular])).toEqual(['false', 'true']);
+	});
+
 	it('writes values instead of colours for the contour lattice', () => {
 		const field = fragmentSource({
 			layers: [{ gridKind: 'gaussian' }],
