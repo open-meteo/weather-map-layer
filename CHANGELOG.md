@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.4](https://github.com/open-meteo/weather-map-layer/compare/v0.4.3...v0.4.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* keep a finer model off the rest of a composite while the wind drift blends ([#458](https://github.com/open-meteo/weather-map-layer/issues/458)) ([911124e](https://github.com/open-meteo/weather-map-layer/commit/911124edf8ed7016671c7cb802cb794d4ea1e28c))
+
+
+### Performance Improvements
+
+* keep the wind of the drift at every fourth grid point ([#457](https://github.com/open-meteo/weather-map-layer/issues/457)) ([2edf22f](https://github.com/open-meteo/weather-map-layer/commit/2edf22f62b86fe186f222c3259336f2d5ff76417))
+
 ## [0.4.3](https://github.com/open-meteo/weather-map-layer/compare/v0.4.2...v0.4.3) (2026-12-31)
 
 
