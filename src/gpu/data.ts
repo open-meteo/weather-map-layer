@@ -42,7 +42,9 @@ export const loadOmUrl = async (
 	signal?: AbortSignal,
 	/** Require the exact current crop (see getOrCreateState) — used when
 	 *  re-resolving the outgoing frame for a temporal morph. */
-	exactCrop = false
+	exactCrop = false,
+	/** See DataIdentityOptions.stride. */
+	stride?: number
 ): Promise<LoadedOmData> => {
 	const url = await normalizeUrl(omUrl, settings.domainOptions);
 	const request = parseRequest(url, settings);
@@ -59,7 +61,7 @@ export const loadOmUrl = async (
 	const state = getOrCreateState(
 		instance.stateByKey,
 		request.fileAndVariableKey,
-		request.dataOptions,
+		{ ...request.dataOptions, stride },
 		request.baseUrl,
 		settings.maxStatesWithData,
 		exactCrop,

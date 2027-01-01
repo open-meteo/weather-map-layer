@@ -72,9 +72,9 @@ export interface FragmentShaderSpec {
 	 * instead of mixing the two timesteps in place, the previous field is read
 	 * upwind and the next one downwind of where the wind carries the air
 	 * between them, so rain and cloud drift with the flow through the blend.
-	 * Every layer brings the wind on its own grid. A native ICON mesh, which
-	 * has no field to read away from its own points, adds the drift to its
-	 * blend in place from a lattice of its grid.
+	 * Every layer brings its wind, on a grid of the same kind. A native ICON
+	 * mesh, which has no field to read away from its own points, adds the drift
+	 * to its blend in place from a lattice of its grid.
 	 */
 	advect?: boolean;
 }
@@ -1160,6 +1160,12 @@ export interface SamplingShaderSpec {
 	 * `interpolation` the scalar samplers use.
 	 */
 	vector?: boolean;
+	/**
+	 * Read the pairs of `blendedVector` on grids of their own, one per layer:
+	 * a wind is kept at fewer points than the field it carries. They follow the
+	 * layers in the uniform names, that of layer i as `layers.length + i`.
+	 */
+	vectorGrids?: LayerShaderSpec[];
 }
 
 /**
@@ -1178,8 +1184,10 @@ export const samplingSource = (spec: SamplingShaderSpec): string => {
 	const parts: string[] = [COMMON, BILINEAR_NAN_AWARE, SPLINES];
 
 	const vector = spec.vector === true;
-	const rect = layers.some((l) => l.gridKind !== 'gaussian');
-	const gaussian = layers.some((l) => l.gridKind === 'gaussian');
+	const vectorGrids = spec.vectorGrids ?? [];
+	const grids = [...layers, ...vectorGrids];
+	const rect = grids.some((l) => l.gridKind !== 'gaussian');
+	const gaussian = grids.some((l) => l.gridKind === 'gaussian');
 	if (rect) {
 		parts.push(RECT_INTERPOLATORS);
 	}
@@ -1195,6 +1203,9 @@ export const samplingSource = (spec: SamplingShaderSpec): string => {
 	for (let i = 0; i < layers.length; i++) {
 		parts.push(generateLayer(i, layers[i], spec.interpolation, vector, i === layers.length - 1));
 	}
+	vectorGrids.forEach((grid, i) => {
+		parts.push(generateLayer(layers.length + i, grid, 'linear', true));
+	});
 
 	// Bottom-up unroll of the layer composite: the coarsest layer seeds the
 	// value, each finer layer that covers the point mixes over it. A single
@@ -1233,8 +1244,9 @@ ${blendLines.join('\n')}
 		const vectorLines: string[] = [];
 		for (let i = layers.length - 1; i >= 0; i--) {
 			const weight = i === layers.length - 1 ? '1.0' : `u_reveal${i}`;
+			const grid = vectorGrids.length > 0 ? layers.length + i : i;
 			vectorLines.push(`	{
-		vec2 v = sampleVector${i}(magnitude${i}, direction${i}, lat, lon);
+		vec2 v = sampleVector${grid}(magnitude${i}, direction${i}, lat, lon);
 		if (!isMissing(v.x)) {
 			value = isMissing(value.x) ? v : mix(value, v, ${weight});
 		}
@@ -1301,7 +1313,7 @@ export const fragmentSource = (spec: FragmentShaderSpec): string => {
 			? meshAdvect
 				? latticeSamplingSource
 				: COMMON
-			: samplingSource(advect ? { ...spec, vector: true } : spec)
+			: samplingSource(advect ? { ...spec, vector: true, vectorGrids: layers } : spec)
 	);
 
 	const currentArgs = layers.map((_, i) => `, u_values${i}`).join('');
@@ -1315,12 +1327,14 @@ export const fragmentSource = (spec: FragmentShaderSpec): string => {
 	// Semi-Lagrangian blend: the air at this point was upwind of it at the
 	// previous timestep and will be downwind at the next, so those are the
 	// places the two fields are read at. Where the wind or one of the two
-	// readings is missing, the plain mix in place stands.
+	// readings is missing, the plain mix in place stands, and where the field has
+	// no value at either timestep there stays none: the wind reaches past the
+	// border of the data (utils/thinning.ts), which the drift must not cross.
 	const windArgs = layers.map((_, i) => `, u_windMagnitude${i}, u_windDirection${i}`).join('');
 	const advectChunk = advect
 		? `
 		vec2 wind = blendedVector(lat, lon${windArgs});
-		if (!isMissing(wind.x)) {
+		if (!isMissing(wind.x) && !(isMissing(value) && isMissing(vPrev))) {
 			// degrees of longitude per degree of latitude; the poles are left alone
 			float narrowing = max(cos(radians(lat)), 0.2);
 			g_stayOnGrid = true;
@@ -1372,8 +1386,8 @@ uniform vec2 u_advect;`
 		: '';
 	const advectUniforms = advect
 		? `
-// The wind that carries the field, on the grid of every layer: speed in m/s,
-// and where it comes from.
+// The wind that carries the field of every layer: speed in m/s, and where it
+// comes from.
 ${layers.map((_, i) => `uniform sampler2D u_windMagnitude${i};\nuniform sampler2D u_windDirection${i};`).join('\n')}
 // Degrees of latitude a wind of 1 m/s covers since the previous timestep (x)
 // and until the next one (y).

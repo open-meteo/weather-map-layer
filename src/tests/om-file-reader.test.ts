@@ -487,6 +487,36 @@ describe('reading runs of the last dimension', () => {
 	});
 });
 
+describe('reading a field at fewer points', () => {
+	const everySecond = (values: Float32Array) => values.filter((_, i) => i % 2 === 0);
+
+	it('derives from the thinned sources, not from all of them', async () => {
+		file.set('wind_u_component_700hPa', new FakeVariable([3, 99, 0, 99], 10));
+		file.set('wind_v_component_700hPa', new FakeVariable([4, 99, 5, 99], 10));
+
+		const data = await createReader().readVariable(
+			'file.om',
+			'wind_u_component_700hPa',
+			null,
+			undefined,
+			{ thin: everySecond }
+		);
+
+		expect(Array.from(data.values ?? [])).toEqual([5, 5]);
+		expect(data.directions).toHaveLength(2);
+	});
+
+	it('thins a variable that is read as stored', async () => {
+		file.set('temperature_2m', new FakeVariable([1, 2, 3, 4], 20));
+
+		const data = await createReader().readVariable('file.om', 'temperature_2m', null, undefined, {
+			thin: everySecond
+		});
+
+		expect(Array.from(data.values ?? [])).toEqual([1, 3]);
+	});
+});
+
 describe('precipitation as an hourly rate', () => {
 	it('divides a stored sum by the time step the caller passes, and its quantum with it', async () => {
 		file.set('precipitation', new FakeVariable([3, 0.6], 10));

@@ -123,6 +123,9 @@ describe('gpu shader source', () => {
 		// the previous field upwind, the next one downwind
 		expect(advected).toContain('lat - wind.y * u_advect.x');
 		expect(advected).toContain('lat + wind.y * u_advect.y');
+		// the wind on its own grid, numbered after that of the field
+		expect(advected).toContain('sampleVector1(magnitude0, direction0, lat, lon)');
+		expect(advected).toContain('uniform ivec4 u_gauss1;');
 
 		// a composite reads the wind of every layer, once it has previous textures to carry
 		const layers: FragmentShaderSpec['layers'] = [
@@ -138,6 +141,8 @@ describe('gpu shader source', () => {
 		expect(composite).toContain(
 			'blendedVector(lat, lon, u_windMagnitude0, u_windDirection0, u_windMagnitude1, u_windDirection1)'
 		);
+		expect(composite).toContain('sampleVector2(magnitude0, direction0, lat, lon)');
+		expect(composite).toContain('sampleVector3(magnitude1, direction1, lat, lon)');
 		expect(fragmentSource({ layers, interpolation: 'linear', advect: true })).not.toContain(
 			'u_windMagnitude'
 		);

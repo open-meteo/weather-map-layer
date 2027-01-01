@@ -88,6 +88,13 @@ export interface ReadContext {
 	 * bounds.
 	 */
 	runs?: DimensionRange[];
+
+	/**
+	 * Applied to every array read from the file, before a rule derives the
+	 * requested variable from them: a field kept at fewer points than it is
+	 * read at (utils/thinning.ts) is then derived at those points only.
+	 */
+	thin?: (values: Float32Array) => Float32Array;
 }
 
 /**
@@ -289,7 +296,7 @@ export class WeatherMapLayerFileReader {
 		derivation: ResolvedDerivation,
 		ranges: DimensionRange[] | null,
 		signal?: AbortSignal,
-		runs?: DimensionRange[]
+		{ runs, thin = (values) => values }: ReadContext = {}
 	): Promise<Data> {
 		const { sourceVars } = derivation;
 		// Get readers for source variables (each can hit the network for its
@@ -319,7 +326,9 @@ export class WeatherMapLayerFileReader {
 			const readRanges = this.getRanges(ranges, dimensions);
 
 			const sourceData = await Promise.all(
-				sourceReaders.map((sourceReader) => this.readArray(sourceReader!, readRanges, runs, signal))
+				sourceReaders.map(async (sourceReader) =>
+					thin(await this.readArray(sourceReader!, readRanges, runs, signal))
+				)
 			);
 
 			return applyDerivation(
@@ -343,7 +352,7 @@ export class WeatherMapLayerFileReader {
 		variable: string,
 		ranges: DimensionRange[] | null,
 		signal?: AbortSignal,
-		runs?: DimensionRange[]
+		{ runs, thin = (values) => values }: ReadContext = {}
 	): Promise<Data> {
 		const variableReader = await reader.getChildByName(variable);
 		if (!variableReader) {
@@ -354,7 +363,7 @@ export class WeatherMapLayerFileReader {
 			const dimensions = variableReader.getDimensions();
 			const readRanges = this.getRanges(ranges, dimensions);
 
-			const values = await this.readArray(variableReader, readRanges, runs, signal);
+			const values = thin(await this.readArray(variableReader, readRanges, runs, signal));
 
 			return { values, directions: undefined, scaleFactor: variableReader.scaleFactor() };
 		} finally {
@@ -392,7 +401,8 @@ export class WeatherMapLayerFileReader {
 				ranges,
 				signal,
 				read.deltaTimeHours,
-				read.domain
+				read.domain,
+				read.thin
 			);
 		}
 
@@ -406,9 +416,9 @@ export class WeatherMapLayerFileReader {
 			const derivation = await this.resolveFileDerivation(reader, variable, read);
 
 			if (derivation) {
-				return this.readWithDerivationRule(reader, derivation, ranges, signal, read.runs);
+				return this.readWithDerivationRule(reader, derivation, ranges, signal, read);
 			} else {
-				return this.readSimpleVariable(reader, variable, ranges, signal, read.runs);
+				return this.readSimpleVariable(reader, variable, ranges, signal, read);
 			}
 		});
 		return accumulated ? perHour(data, read.deltaTimeHours!) : data;

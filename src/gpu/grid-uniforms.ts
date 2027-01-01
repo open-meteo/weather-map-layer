@@ -15,6 +15,7 @@ import {
 	createProjection
 } from '../grids/projections';
 import { lat2tile, lon2tile } from '../utils/math';
+import { thinnedAxis } from '../utils/thinning';
 
 import type { LayerShaderSpec } from './shader-source';
 
@@ -87,6 +88,29 @@ export const computeGridUniforms = (
 			throw new Error(`Unknown grid type: ${_exhaustive}`);
 		}
 	}
+};
+
+/**
+ * The grid of a field that is kept at every `stride`-th point of the regular
+ * or projected grid `g`, read from `ranges` of it (utils/thinning.ts).
+ */
+export const thinnedUniforms = (
+	g: GpuGridUniforms,
+	ranges: DimensionRange[],
+	stride: number
+): GpuGridUniforms => {
+	const [rows, columns] = ranges.map((range) => thinnedAxis(range, stride));
+	return {
+		...g,
+		nx: columns.count,
+		ny: rows.count,
+		originX: g.originX + g.dx * columns.first,
+		originY: g.originY + g.dy * rows.first,
+		dx: g.dx * stride,
+		dy: g.dy * stride,
+		// The last column of a grid around the globe lies on the seam or past it
+		wrapLastCellDouble: false
+	};
 };
 
 /** Geographic bounds as a mercator-space quad (natural lon direction, top edge first). */
